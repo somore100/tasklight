@@ -3,7 +3,7 @@ network.py — Network control module
 Linux:   tc netem (iproute2) via sudo/pkexec
 Windows: clumsy.exe
 """
-import os, sys, subprocess, threading, time, platform
+import os, sys, subprocess, threading, time, platform, shutil
 
 PLATFORM = platform.system().lower()
 
@@ -131,7 +131,7 @@ def get_setup_instructions(info):
             "Step 2 — allow tc without password prompt:",
             "  sudo visudo",
             f"  Add this line at the bottom:",
-            f"  {user} ALL=(ALL) NOPASSWD: /sbin/tc",
+            f"  {user} ALL=(ALL) NOPASSWD: {os.path.realpath(shutil.which('tc') or '/usr/sbin/tc')}",
             "",
             "  OR just run TaskLight with sudo:",
             "  sudo python3 main.py",
@@ -155,35 +155,38 @@ def get_setup_instructions(info):
 
 # ── auto setup (Linux only) ───────────────────────────────────────────────────
 
+_SETUP_SCRIPT = r'''set -e
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' "$1" > "$tmp"
+visudo -cf "$tmp" >/dev/null
+install -m 440 -o root -g root "$tmp" /etc/sudoers.d/tasklight-tc
+echo done
+'''
+
 def run_auto_setup_linux():
     """
-    Attempts to add passwordless sudo for tc via pkexec.
+    Allows passwordless sudo for tc via pkexec. The sudoers file is replaced
+    (not appended to) and validated with visudo before it is installed, so a
+    mistake can't lock the user out of sudo.
     Returns (success, message).
     """
-    user = os.environ.get("USER","user")
-    sudoers_line = f"{user} ALL=(ALL) NOPASSWD: /sbin/tc\n"
-    script = f"""#!/bin/bash
-echo '{sudoers_line}' >> /etc/sudoers.d/tasklight-tc
-chmod 440 /etc/sudoers.d/tasklight-tc
-echo "done"
-"""
+    import re, shutil, getpass
+    user = getpass.getuser()
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user):
+        return False, f"Unsupported user name for sudoers rule: {user!r}"
+    tc_path = os.path.realpath(shutil.which("tc") or "/usr/sbin/tc")
+    if not os.path.exists(tc_path):
+        return False, "tc not found — install iproute2 first"
+    line = f"{user} ALL=(ALL) NOPASSWD: {tc_path}"
     try:
-        # write temp script
-        import tempfile
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.sh',
-                                         delete=False) as f:
-            f.write(script)
-            tmp = f.name
-        os.chmod(tmp, 0o755)
         result = subprocess.run(
-            ["pkexec", "bash", tmp],
-            capture_output=True, timeout=30
+            ["pkexec", "bash", "-c", _SETUP_SCRIPT, "tasklight-setup", line],
+            capture_output=True, timeout=60
         )
-        os.unlink(tmp)
         if result.returncode == 0:
             return True, "Setup complete — tc is now available without password"
-        else:
-            return False, result.stderr.decode(errors="ignore").strip() or "pkexec failed"
+        return False, result.stderr.decode(errors="ignore").strip() or "pkexec failed"
     except Exception as e:
         return False, str(e)
 
@@ -336,7 +339,9 @@ def toggle_blocker(iface):
     else: apply_blocker(iface)
 
 
-def stop_all(iface=""):
+def stop_all(iface="", wait=False):
+    """wait=True runs the cleanup before returning (needed on quit, where a
+    background thread would be killed before tc finishes)."""
     iface = iface or net_state.interface
     # only run cleanup if something was actually activated
     if not net_state.limiter_active and not net_state.blocker_active:
@@ -346,7 +351,8 @@ def stop_all(iface=""):
     net_state.limiter_active = False
     net_state.blocker_active = False
     if PLATFORM == "linux" and iface:
-        threading.Thread(target=_clear, args=(iface,), daemon=True).start()
+        if wait: _clear(iface)
+        else: threading.Thread(target=_clear, args=(iface,), daemon=True).start()
     elif PLATFORM == "windows":
         _win_stop()
 

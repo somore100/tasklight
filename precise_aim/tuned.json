@@ -1,0 +1,48 @@
+{
+  "config": {
+    "weights": {
+      "distance": 0.0336,
+      "straightness": 0.0667,
+      "corrections": 1.9227
+    },
+    "child_params": {
+      "velocity": {
+        "v_lo": 2538.3674,
+        "v_hi": 3802.5238
+      },
+      "distance": {
+        "d_lo": 219.5994,
+        "d_hi": 1360.447
+      },
+      "straightness": {
+        "s_lo": 0.3786,
+        "s_hi": 0.6329
+      },
+      "corrections": {
+        "max_reversals": 2
+      }
+    },
+    "gate_lo": 811.0545,
+    "gate_hi": 1611.0545,
+    "attack_s": 0.003,
+    "release_s": 0.06
+  },
+  "train": {
+    "Precision": 9.2537,
+    "Turn speed": 8.9912,
+    "Smoothness": 9.5531,
+    "Latency": 7.3178,
+    "Complexity": 8,
+    "Overall": 8.779
+  },
+  "validation": {
+    "Precision": 9.0914,
+    "Turn speed": 8.989,
+    "Smoothness": 9.5483,
+    "Latency": 7.6813,
+    "Complexity": 8,
+    "Overall": 8.8275
+  },
+  "train_overall": 8.779,
+  "validation_overall": 8.828
+}

@@ -22,16 +22,15 @@ def addon_delay():
 
 def addon_smooth_move(tx, ty):
     steps = int(settings.get("smooth_steps"))
+    pyautogui.FAILSAFE = _fs()
     if steps <= 1:
-        pyautogui.FAILSAFE = _fs()
-        pyautogui.moveTo(tx, ty, duration=0); return
-    sx, sy = pyautogui.position()
+        injector.move(tx, ty); return
+    sx, sy = injector.position() or (tx, ty)
     for i in range(1, steps + 1):
         if state.stop_flag: return
         t = i / steps
-        pyautogui.FAILSAFE = _fs()
-        try: pyautogui.moveTo(sx+(tx-sx)*t, sy+(ty-sy)*t, duration=0.01)
-        except pyautogui.FailSafeException: return
+        injector.move(sx+(tx-sx)*t, sy+(ty-sy)*t)
+        time.sleep(0.01)
 
 def cps_interval():
     base = float(settings.get("clicker_cps_base"))
@@ -42,7 +41,7 @@ def cps_interval():
     return 1.0 / cps
 
 def addon_click(x, y, button="left", use_jitter=True):
-    if use_jitter: x, y = addon_jitter(x, y)
+    if use_jitter and x is not None: x, y = addon_jitter(x, y)
     if random.random() < float(settings.get("clicker_slip_chance")): return 0
 
     hold = random.uniform(float(settings.get("clicker_hold_min")),
@@ -52,9 +51,14 @@ def addon_click(x, y, button="left", use_jitter=True):
         time.sleep(random.uniform(float(settings.get("clicker_burst_min")),
                                   float(settings.get("clicker_burst_max"))))
     try:
-        injector.mouse_down(int(x), int(y), button)
-        time.sleep(hold)
-        injector.mouse_up(int(x), int(y), button)
+        if x is None:
+            injector.mouse_down(None, None, button)
+            time.sleep(hold)
+            injector.mouse_up(None, None, button)
+        else:
+            injector.mouse_down(int(x), int(y), button)
+            time.sleep(hold)
+            injector.mouse_up(int(x), int(y), button)
     except Exception: pass
     return hold
 
@@ -65,18 +69,21 @@ def start_jitter_solo():
     global _jitter_listener
     from pynput import mouse as _m
     state.jitter_solo_active = True
+    injected = {"until": 0.0, "pos": None}   # ignore the echo of our own click
 
     def on_click(x, y, button, pressed):
         if not state.jitter_solo_active: return False
+        if time.time() < injected["until"] and injected["pos"] == (x, y):
+            return
         if pressed:
             jx, jy = addon_jitter(x, y)
+            injected["pos"] = (int(jx), int(jy))
+            injected["until"] = time.time() + 1.0   # extended again once the click is done
             try:
                 pyautogui.FAILSAFE = _fs()
-                btn = pyautogui.RIGHT if button.name=="right" else pyautogui.LEFT
-                pyautogui.mouseDown(x=int(jx), y=int(jy), button=btn)
-                time.sleep(random.uniform(0.02, 0.06))
-                pyautogui.mouseUp(x=int(jx), y=int(jy), button=btn)
+                injector.click(jx, jy, button.name, random.uniform(0.02, 0.06))
             except: pass
+            injected["until"] = time.time() + 0.25
 
     _jitter_listener = _m.Listener(on_click=on_click)
     _jitter_listener.daemon = True
@@ -103,7 +110,9 @@ def start_clicker_solo():
         while state.clicker_solo_active and not state.quit_flag:
             target_interval = cps_interval()
             t_start = time.perf_counter()
-            x, y = pyautogui.position()
+            # uinput backends can't read the real cursor: click in place
+            pos = injector.position() if injector.MOUSE_BACKEND == "pyautogui" else None
+            x, y = pos if pos else (None, None)
 
             # handle "both" — alternate left/right
             if button == "both":

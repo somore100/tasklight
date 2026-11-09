@@ -1,21 +1,33 @@
 """
 injector.py
 ───────────
-Mouse:    pyautogui only (evdev mouse creates a visible second cursor on X11)
+Mouse:    selectable backend (setting "mouse_mode"):
+            pyautogui  – X11 / Windows / macOS (default there)
+            absolute   – uinput absolute pointer, works on native Wayland
+            relative   – uinput relative pointer, works on native Wayland
+            auto       – pyautogui, except absolute on Wayland sessions
 Keyboard: evdev/uinput if available (game raw input), pyautogui fallback
 
-This gives us:
-  - No double cursor
-  - Keyboard works in games (evdev kernel-level)
-  - Mouse moves/clicks work everywhere (pyautogui X11)
+The uinput mouse backends need write access to /dev/uinput. Wayland gives
+no way to read the cursor position, so they track it internally.
 """
-import time, platform
+import time, platform, os
 import pyautogui
+import settings
 
 PLATFORM   = platform.system().lower()
 KB_BACKEND = "pyautogui"   # "evdev" | "pyautogui"
+MOUSE_BACKEND = "pyautogui"  # "pyautogui" | "absolute" | "relative"
+MOUSE_NOTE    = ""           # why the chosen mode was not used, if it wasn't
+
+MOUSE_MODES = ("auto", "absolute", "relative", "pyautogui")
+_ABS_MAX = 32767
 
 _uinput_keyboard = None
+_uinput_abs = None
+_uinput_rel = None
+_pos = None          # tracked cursor position (uinput backends only)
+_calibrated = False  # relative backend: cursor known to be at _pos
 
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE    = 0
@@ -26,6 +38,7 @@ def setup():
 
     if PLATFORM != "linux":
         KB_BACKEND = "pyautogui"
+        apply_mouse_mode()
         return
 
     try:
@@ -39,9 +52,87 @@ def setup():
     except Exception:
         KB_BACKEND = "pyautogui"
 
+    apply_mouse_mode()
+
 
 def get_backend():
-    return f"mouse=pyautogui kb={KB_BACKEND}"
+    return f"mouse={MOUSE_BACKEND} kb={KB_BACKEND}"
+
+
+# ── mouse backend selection ───────────────────────────────────────────────────
+
+def _session_is_wayland():
+    if PLATFORM != "linux": return False
+    xdg = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    return xdg == "wayland" or (not xdg and bool(os.environ.get("WAYLAND_DISPLAY")))
+
+def screen_size():
+    """Desktop size used to scale absolute moves. Settings override, else pyautogui."""
+    try:
+        w, h = int(settings.get("screen_w") or 0), int(settings.get("screen_h") or 0)
+    except (TypeError, ValueError):
+        w = h = 0
+    if w > 0 and h > 0: return w, h
+    try:
+        w, h = pyautogui.size()
+        return int(w), int(h)
+    except Exception:
+        return 1920, 1080
+
+def _close_mouse_devices():
+    global _uinput_abs, _uinput_rel
+    for dev in (_uinput_abs, _uinput_rel):
+        if dev:
+            try: dev.close()
+            except: pass
+    _uinput_abs = _uinput_rel = None
+
+def _open_abs():
+    global _uinput_abs
+    from evdev import UInput, AbsInfo, ecodes as e
+    cap = {
+        e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
+        e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, _ABS_MAX, 0, 0, 0)),
+                   (e.ABS_Y, AbsInfo(0, 0, _ABS_MAX, 0, 0, 0))],
+    }
+    _uinput_abs = UInput(cap, name="tasklight-mouse-abs", version=0x3)
+
+def _open_rel():
+    global _uinput_rel
+    from evdev import UInput, ecodes as e
+    cap = {
+        e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
+        e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL],
+    }
+    _uinput_rel = UInput(cap, name="tasklight-mouse-rel", version=0x3)
+
+def apply_mouse_mode():
+    """(Re)select the mouse backend from the "mouse_mode" setting.
+    Falls back to pyautogui, recording why in MOUSE_NOTE, if uinput is unusable."""
+    global MOUSE_BACKEND, MOUSE_NOTE, _pos, _calibrated
+    mode = settings.get("mouse_mode")
+    if mode not in MOUSE_MODES: mode = "auto"
+    if mode == "auto":
+        mode = "absolute" if _session_is_wayland() else "pyautogui"
+
+    _close_mouse_devices()
+    _pos, _calibrated = None, False
+    MOUSE_NOTE = ""
+
+    if mode != "pyautogui":
+        if PLATFORM != "linux":
+            MOUSE_NOTE = "uinput mouse is Linux-only"
+            mode = "pyautogui"
+        else:
+            try:
+                _open_abs() if mode == "absolute" else _open_rel()
+                time.sleep(0.15)   # let the compositor pick up the new device
+            except Exception as ex:
+                MOUSE_NOTE = (f"can't open /dev/uinput ({ex}) — add your user to the "
+                              "'input' group or add a udev rule, then restart")
+                mode = "pyautogui"
+    MOUSE_BACKEND = mode
+    return MOUSE_BACKEND
 
 
 # ── key mapping ───────────────────────────────────────────────────────────────
@@ -90,33 +181,126 @@ def _ekc(name):
     except: return None
 
 
-# ── mouse — pyautogui only ────────────────────────────────────────────────────
+# ── mouse ─────────────────────────────────────────────────────────────────────
+
+def _btn_code(button):
+    from evdev import ecodes as e
+    return e.BTN_RIGHT if button == "right" else e.BTN_LEFT
+
+def _dev():
+    return _uinput_abs if MOUSE_BACKEND == "absolute" else _uinput_rel
+
+def position():
+    """Current cursor position, or None when it can't be known
+    (uinput backends before the first injected move)."""
+    if MOUSE_BACKEND == "pyautogui":
+        try:
+            p = pyautogui.position()
+            return int(p[0]), int(p[1])
+        except: return None
+    return _pos if (MOUSE_BACKEND == "absolute" or _calibrated) else None
+
+def _abs_move(x, y):
+    from evdev import ecodes as e
+    w, h = screen_size()
+    ax = max(0, min(_ABS_MAX, int(x * _ABS_MAX / max(1, w - 1))))
+    ay = max(0, min(_ABS_MAX, int(y * _ABS_MAX / max(1, h - 1))))
+    _uinput_abs.write(e.EV_ABS, e.ABS_X, ax)
+    _uinput_abs.write(e.EV_ABS, e.ABS_Y, ay)
+    _uinput_abs.syn()
+
+def _rel_by(dx, dy):
+    """Send a relative move in small chunks so pointer acceleration stays tame."""
+    from evdev import ecodes as e
+    try: scale = float(settings.get("rel_scale") or 1.0)
+    except (TypeError, ValueError): scale = 1.0
+    dx, dy = dx * scale, dy * scale
+    n = max(1, int(max(abs(dx), abs(dy)) // 40) + 1)
+    sent_x = sent_y = 0
+    for i in range(1, n + 1):
+        cx, cy = int(round(dx * i / n)) - sent_x, int(round(dy * i / n)) - sent_y
+        sent_x += cx; sent_y += cy
+        if cx: _uinput_rel.write(e.EV_REL, e.REL_X, cx)
+        if cy: _uinput_rel.write(e.EV_REL, e.REL_Y, cy)
+        _uinput_rel.syn()
+        if n > 1: time.sleep(0.001)
+
+def recalibrate():
+    """Relative backend: slam the cursor into the top-left corner so the
+    tracked position is exact again."""
+    global _pos, _calibrated
+    if MOUSE_BACKEND != "relative" or not _uinput_rel: return
+    from evdev import ecodes as e
+    for _ in range(max(screen_size()) // 400 + 3):
+        _uinput_rel.write(e.EV_REL, e.REL_X, -400)
+        _uinput_rel.write(e.EV_REL, e.REL_Y, -400)
+        _uinput_rel.syn()
+        time.sleep(0.002)
+    _pos, _calibrated = (0, 0), True
+
+def park_cursor():
+    """Put the cursor in the top-left corner (used before Wayland recording).
+    Uses the relative device if active, else a throwaway one."""
+    global _pos, _calibrated
+    if MOUSE_BACKEND == "relative" and _uinput_rel:
+        recalibrate(); return
+    try:
+        from evdev import UInput, ecodes as e
+        dev = UInput({e.EV_KEY: [e.BTN_LEFT], e.EV_REL: [e.REL_X, e.REL_Y]},
+                     name="tasklight-park", version=0x3)
+        time.sleep(0.15)
+        for _ in range(max(screen_size()) // 400 + 3):
+            dev.write(e.EV_REL, e.REL_X, -400); dev.write(e.EV_REL, e.REL_Y, -400)
+            dev.syn(); time.sleep(0.002)
+        dev.close()
+        if MOUSE_BACKEND == "absolute": _pos = (0, 0)
+    except Exception:
+        pass
 
 def move(x, y):
-    try: pyautogui.moveTo(int(x), int(y), duration=0)
+    global _pos
+    x, y = int(x), int(y)
+    try:
+        if MOUSE_BACKEND == "pyautogui":
+            pyautogui.moveTo(x, y, duration=0)
+        elif MOUSE_BACKEND == "absolute":
+            _abs_move(x, y); _pos = (x, y)
+        else:
+            if not _calibrated: recalibrate()
+            _rel_by(x - _pos[0], y - _pos[1]); _pos = (x, y)
     except: pass
 
 def move_smooth(tx, ty, steps=8):
-    try:
-        sx, sy = pyautogui.position()
-    except:
-        sx, sy = tx, ty
+    p = position()
+    sx, sy = p if p else (tx, ty)
     for i in range(1, steps + 1):
         t = i / steps
         move(int(sx + (tx-sx)*t), int(sy + (ty-sy)*t))
         time.sleep(0.008)
 
-def mouse_down(x, y, button="left"):
-    move(x, y)
-    time.sleep(0.008)
-    btn = pyautogui.RIGHT if button == "right" else pyautogui.LEFT
-    try: pyautogui.mouseDown(x=int(x), y=int(y), button=btn)
+def _button(x, y, button, down):
+    """x/y None → click in place without moving (needed on Wayland, where the
+    real cursor position can't be read)."""
+    if MOUSE_BACKEND == "pyautogui":
+        btn = pyautogui.RIGHT if button == "right" else pyautogui.LEFT
+        kw = {} if x is None else {"x": int(x), "y": int(y)}
+        try: (pyautogui.mouseDown if down else pyautogui.mouseUp)(button=btn, **kw)
+        except: pass
+        return
+    try:
+        dev = _dev()
+        dev.write(__import__("evdev").ecodes.EV_KEY, _btn_code(button), 1 if down else 0)
+        dev.syn()
     except: pass
 
+def mouse_down(x, y, button="left"):
+    if x is not None:
+        move(x, y)
+        time.sleep(0.008)
+    _button(x, y, button, True)
+
 def mouse_up(x, y, button="left"):
-    btn = pyautogui.RIGHT if button == "right" else pyautogui.LEFT
-    try: pyautogui.mouseUp(x=int(x), y=int(y), button=btn)
-    except: pass
+    _button(x, y, button, False)
 
 def click(x, y, button="left", hold_s=0.05):
     mouse_down(x, y, button)
@@ -175,9 +359,8 @@ def release_all():
         try: pyautogui.keyUp(k)
         except: pass
     # release mouse buttons
-    for btn in [pyautogui.LEFT, pyautogui.RIGHT]:
-        try: pyautogui.mouseUp(button=btn)
-        except: pass
+    for btn in ("left", "right"):
+        _button(None, None, btn, False)
 
 
 def close():
@@ -187,6 +370,7 @@ def close():
         try: _uinput_keyboard.close()
         except: pass
         _uinput_keyboard = None
+    _close_mouse_devices()
 
 def reset():
     """Release all inputs. Don't recreate devices — avoids double cursor."""

@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading, os, sys, time
+import version, feedback, feedback_ui
 import settings, state, config, recorder, player, humanizer, presets, network, fps, duplicator, sysmon, injector, session_switch, hotkeys
 from network import net_state as _ns
 from sysmon import sys_state as _ss
@@ -84,7 +85,7 @@ def emergency_quit():
     iface = ""
     try: iface = _iface_var.get()
     except: pass
-    network.stop_all(iface)
+    network.stop_all(iface, wait=True)
     settings.save()
     try: root.destroy()
     except: pass
@@ -102,8 +103,15 @@ def toggle_record():
         set_status("idle",f"({len(state.events)} events)")
         _refresh_mini()
 
+_play_thread=None
 def start_playback():
+    global _play_thread
     if not state.events: set_status("idle","nothing recorded"); return
+    if _play_thread and _play_thread.is_alive():
+        if not state.stop_flag: return          # already playing
+        _play_thread.join(0.5)                  # stop requested: let it wind down
+        if _play_thread.is_alive(): return
+    state.stop_flag=False                       # a previous Stop must not block this run
     _push_settings(); set_status("playing")
     def _run():
         try:
@@ -112,7 +120,8 @@ def start_playback():
             player.play(speed=speed,loop=loops)
         finally:
             if not state.stop_flag: set_status("idle")
-    threading.Thread(target=_run,daemon=True).start()
+    _play_thread=threading.Thread(target=_run,daemon=True)
+    _play_thread.start()
 
 def stop_all():
     state.stop_flag    = True
@@ -1722,11 +1731,39 @@ tk.Label(st_row,text=f"   DM: {_curr_dm}",bg=T("bg"),fg=T("fg3"),
 
 if _curr_sess == "wayland":
     warn=tk.Label(sb3,
-         text="⚠  Wayland detected — hotkeys won't work outside the app window.\n"
-              "Switch to X11 for full hotkey and input injection support.",
+         text="ℹ  Wayland detected — mouse/keyboard injection uses /dev/uinput and hotkeys use evdev "
+              "(needs access to /dev/input and /dev/uinput). X11 still has the best compatibility.",
          bg=T("bg"),fg=T("orange"),font=("Helvetica",8),
          anchor="w",wraplength=270,justify="left")
     warn.pack(fill="x",pady=(0,6))
+
+# mouse injection backend picker
+mouse_mode_var=tk.StringVar(value=settings.get("mouse_mode") or "auto")
+mouse_status=tk.Label(sb3,text="",bg=T("bg"),fg=T("fg3"),font=("Helvetica",8),
+                      anchor="w",wraplength=270,justify="left")
+
+def _mouse_status_text():
+    t=f"🖱 Mouse backend in use: {injector.MOUSE_BACKEND}"
+    if injector.MOUSE_NOTE: t+=f"\n⚠ {injector.MOUSE_NOTE}"
+    return t
+
+def _set_mouse_mode():
+    settings.set("mouse_mode",mouse_mode_var.get())
+    injector.apply_mouse_mode()
+    mouse_status.config(text=_mouse_status_text(),
+                        fg=T("orange") if injector.MOUSE_NOTE else T("fg3"))
+
+Wl(sb3,"Mouse injection:",ck="fg2").pack(fill="x",pady=(2,0))
+mm_row=Wf(sb3); mm_row.pack(fill="x")
+for _lbl,_val in [("Auto","auto"),("Absolute","absolute"),("Relative","relative"),("X11","pyautogui")]:
+    Wrb(mm_row,_lbl,mouse_mode_var,_val,cmd=_set_mouse_mode,bk="bg").pack(side="left",padx=(0,4))
+mouse_status.config(text=_mouse_status_text(),
+                    fg=T("orange") if injector.MOUSE_NOTE else T("fg3"))
+mouse_status.pack(fill="x",pady=(2,0))
+Wl(sb3,"Absolute: exact positions (screen size autodetected, override via screen_w/screen_h in settings.json). "
+       "Relative: tracks position from the top-left corner; tune rel_scale if it lands short/long.",
+   sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
+Wb(sb3,"Recalibrate relative mouse",injector.recalibrate,pady=3).pack(anchor="w",pady=(0,4))
 
 # commands display
 def _make_cmd_box(parent, title, cmds):
@@ -1786,6 +1823,15 @@ else:
              wraplength=270,justify="left").pack(side="left")
 
 Wsep(_inner)
+
+# ── feedback ──────────────────────────────────────────────────────────────────
+def open_feedback():
+    cfg=feedback.FeedbackConfig(version.APP_NAME,version.APP_VERSION,version.SUPPORT_EMAIL,
+                                endpoint_url=(settings.get("feedback_endpoint") or "").strip())
+    feedback_ui.open_feedback_window(root,cfg,T)
+
+Wsep(_inner)
+Wb(_inner,"Leave Feedback",open_feedback,bg="bg2",fg="fg",pady=5).pack(fill="x",pady=(0,4))
 
 # ── quit button ───────────────────────────────────────────────────────────────
 Wsep(_inner)

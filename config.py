@@ -75,6 +75,13 @@ DEFAULTS = {
     "always_on_top":  True,
     "failsafe":       False,
     "wayland_banner": True,
+    "feedback_endpoint": "",   # optional HTTPS relay for direct feedback sending (see feedback.py)
+
+    # mouse injection backend (see injector.py)
+    "mouse_mode":     "auto",   # "auto" | "absolute" | "relative" | "pyautogui"
+    "screen_w":       0,        # 0 = autodetect (absolute mode)
+    "screen_h":       0,
+    "rel_scale":      "1.0",    # relative mode: tune if the cursor lands short/long
 
     # section collapse
     "sec_playback":   True,
