@@ -74,6 +74,33 @@ Output: `dist\TaskLight.exe`
 
 ---
 
+## Option D: Linux packages (.deb, .rpm, .tar.gz)
+
+```bash
+sudo dnf install dpkg rpm-build        # Ubuntu/Debian: sudo apt install dpkg-dev rpm
+source venv/bin/activate && pip install pyinstaller
+./build_packages.sh                    # or: ./build_packages.sh rpm
+```
+
+Output goes to `dist/packages/`. Install with `sudo dnf install ./file.rpm`
+or `sudo apt install ./file.deb`. Installed copies keep settings and presets in
+`~/.tasklight/`. A binary only runs on distros whose glibc is at least as new
+as the build machine's, so build releases on the oldest one you support
+(GitHub Actions uses Ubuntu).
+
+## Option E: macOS (.app, .dmg)
+
+macOS builds must run on a Mac (GitHub Actions does this for you):
+
+```bash
+pyinstaller tasklight_macos.spec --clean --noconfirm
+hdiutil create -volname TaskLight -srcfolder dist/TaskLight.app -format UDZO dist/TaskLight-macOS.dmg
+```
+
+The app is not signed or notarised, so first launch needs right-click → Open.
+
+---
+
 ## File layout after build
 
 ```

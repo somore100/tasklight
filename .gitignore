@@ -11,3 +11,9 @@ dist/
 AppDir/
 TaskLight-x86_64.AppImage
 TaskLight.exe
+
+# local user data
+settings.json
+settings.json.corrupt
+presets/
+CLAUDE-SECURITY-*/

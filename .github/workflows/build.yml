@@ -21,7 +21,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-tk libxtst-dev libx11-dev \
             libxkbcommon-x11-0 libfuse2 fuse wget \
-            python3-dev build-essential
+            python3-dev build-essential rpm
 
       - name: Python deps
         run: pip install -r requirements.txt
@@ -82,10 +82,15 @@ jobs:
 
           ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir TaskLight-x86_64.AppImage
 
+      - name: Build deb, rpm and tar.gz
+        run: TASKLIGHT_BIN=dist/tasklight ./build_packages.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: TaskLight-Linux
-          path: TaskLight-x86_64.AppImage
+          path: |
+            TaskLight-x86_64.AppImage
+            dist/packages/*
 
   # ── Windows .exe ──────────────────────────────────────────────────────────
   build-windows:
@@ -125,12 +130,16 @@ jobs:
       - name: Zip .app
         run: |
           cd dist
-          zip -r TaskLight-macOS.zip TaskLight.app
+          zip -ry TaskLight-macOS.zip TaskLight.app
+          mkdir dmg && cp -R TaskLight.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname TaskLight -srcfolder dmg -ov -format UDZO TaskLight-macOS.dmg
 
       - uses: actions/upload-artifact@v4
         with:
           name: TaskLight-macOS
-          path: dist/TaskLight-macOS.zip
+          path: |
+            dist/TaskLight-macOS.zip
+            dist/TaskLight-macOS.dmg
 
   # ── Release ───────────────────────────────────────────────────────────────
   release:
@@ -141,7 +150,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: TaskLight-Linux }
+        with: { name: TaskLight-Linux, path: . }
       - uses: actions/download-artifact@v4
         with: { name: TaskLight-Windows }
       - uses: actions/download-artifact@v4
@@ -151,16 +160,23 @@ jobs:
         with:
           files: |
             TaskLight-x86_64.AppImage
+            dist/packages/*.deb
+            dist/packages/*.rpm
+            dist/packages/*.tar.gz
             TaskLight.exe
             TaskLight-macOS.zip
+            TaskLight-macOS.dmg
           body: |
             ## TaskLight ${{ github.ref_name }}
 
             | Platform | Download | Notes |
             |----------|----------|-------|
             | Linux | `TaskLight-x86_64.AppImage` | Any x86_64 distro |
+            | Debian/Ubuntu | `.deb` | `sudo apt install ./tasklight_*.deb` |
+            | Fedora/RHEL | `.rpm` | `sudo dnf install ./tasklight-*.rpm` |
+            | Linux (portable) | `.tar.gz` | Unpack and run |
             | Windows | `TaskLight.exe` | No install needed |
-            | macOS | `TaskLight-macOS.zip` | Extract and run |
+            | macOS | `TaskLight-macOS.dmg` / `.zip` | Drag to Applications |
 
             **Linux:**
             ```bash

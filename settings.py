@@ -17,16 +17,18 @@ def _app_dir():
         return os.path.dirname(os.path.abspath(appimage_path))
 
     if getattr(sys, "frozen", False):
-        # PyInstaller .exe — sys.executable is the exe file
+        # PyInstaller build — sys.executable is the app binary.
+        # macOS: never write inside the .app bundle.
         candidate = os.path.dirname(sys.executable)
-        # sanity check it's writable
+        if sys.platform != "darwin" and os.access(candidate, os.W_OK):
+            return candidate
+        # installed from .deb/.rpm/.dmg → user directory below. (Don't use
+        # __file__: it is PyInstaller's temp dir and is deleted on exit.)
+    else:
+        # Running as script
+        candidate = os.path.dirname(os.path.abspath(__file__))
         if os.access(candidate, os.W_OK):
             return candidate
-
-    # Running as script
-    candidate = os.path.dirname(os.path.abspath(__file__))
-    if os.access(candidate, os.W_OK):
-        return candidate
 
     # Last resort: ~/.tasklight/
     fallback = os.path.join(os.path.expanduser("~"), ".tasklight")
