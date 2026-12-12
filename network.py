@@ -94,13 +94,17 @@ def check_setup():
         except: info["missing"].append("tc  (install: sudo apt install iproute2)")
 
         try:
-            r = subprocess.run(["sudo","-n","tc","qdisc","show"],
-                               capture_output=True, timeout=2)
+            if helper_installed():
+                r = subprocess.run(["sudo","-n",HELPER_PATH,"status"],
+                                   capture_output=True, timeout=3)
+            else:
+                r = subprocess.run(["sudo","-n","tc","qdisc","show"],
+                                   capture_output=True, timeout=2)
             info["is_admin"] = (r.returncode == 0)
         except: pass
 
         if not info["is_admin"]:
-            info["missing"].append("passwordless sudo for tc  (see instructions)")
+            info["missing"].append("passwordless network helper  (click 'Run setup automatically')")
         info["ready"] = info["tc_available"]
 
     elif PLATFORM == "windows":
@@ -128,16 +132,14 @@ def get_setup_instructions(info):
             "Step 1 — install iproute2 (usually already present):",
             f"  sudo apt install iproute2",
             "",
-            "Step 2 — allow tc without password prompt:",
-            "  sudo visudo",
-            f"  Add this line at the bottom:",
-            f"  {user} ALL=(ALL) NOPASSWD: {os.path.realpath(shutil.which('tc') or '/usr/sbin/tc')}",
+            "Step 2 — click 'Run setup automatically' below.",
+            "  It installs a small root-owned helper",
+            f"  ({HELPER_PATH}) that can only add/clear",
+            "  delay/loss rules, plus a sudoers rule for that helper alone.",
+            "  You'll be asked for your password once via pkexec.",
             "",
-            "  OR just run TaskLight with sudo:",
-            "  sudo python3 main.py",
-            "",
-            "  OR click 'Run setup automatically' below",
-            "  (will prompt for your password once via pkexec)",
+            "  Without setup, each change asks for your password",
+            "  through a graphical prompt.",
         ]
     else:
         return [
@@ -153,44 +155,96 @@ def get_setup_instructions(info):
             "  Right-click TaskLight → Run as administrator",
         ]
 
-# ── auto setup (Linux only) ───────────────────────────────────────────────────
+# ── root helper (Linux) ───────────────────────────────────────────────────────
+# Instead of granting passwordless root `tc` with ANY arguments, setup installs
+# one small root-owned helper that only knows three validated operations.
+# sudoers then allows that helper only.
 
-_SETUP_SCRIPT = r'''set -e
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-printf '%s\n' "$1" > "$tmp"
-visudo -cf "$tmp" >/dev/null
-install -m 440 -o root -g root "$tmp" /etc/sudoers.d/tasklight-tc
+HELPER_PATH  = "/usr/local/libexec/tasklight-netctl"
+SUDOERS_PATH = "/etc/sudoers.d/tasklight-netctl"
+
+_HELPER_SRC = r"""#!/usr/bin/python3
+# tasklight-netctl — fixed-purpose tc wrapper (installed root:root 0755)
+import os, re, subprocess, sys
+
+def die(msg):
+    print(msg, file=sys.stderr); sys.exit(2)
+
+TC = next((p for p in ("/usr/sbin/tc", "/sbin/tc", "/usr/bin/tc") if os.path.exists(p)), None)
+if not TC: die("tc not found")
+
+def iface(name):
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", name) or not os.path.isdir("/sys/class/net/" + name):
+        die("invalid interface")
+    return name
+
+def num(v, lo, hi):
+    if not re.fullmatch(r"\d{1,5}(\.\d{1,2})?", v) or not (lo <= float(v) <= hi):
+        die("value out of range")
+    return v
+
+def tc(*a):
+    return subprocess.run([TC, *a], capture_output=True)
+
+a = sys.argv[1:]
+if len(a) == 2 and a[0] == "clear":
+    tc("qdisc", "del", "dev", iface(a[1]), "root"); sys.exit(0)
+if len(a) == 2 and a[0] == "block":
+    d = iface(a[1]); tc("qdisc", "del", "dev", d, "root")
+    r = tc("qdisc", "add", "dev", d, "root", "netem", "loss", "100%")
+elif len(a) == 5 and a[0] == "limit":
+    d = iface(a[1]); tc("qdisc", "del", "dev", d, "root")
+    cmd = ["qdisc", "add", "dev", d, "root", "netem", "delay",
+           num(a[2], 0, 10000) + "ms", num(a[3], 0, 10000) + "ms", "distribution", "normal"]
+    loss = num(a[4], 0, 100)
+    if float(loss) > 0: cmd += ["loss", loss + "%"]
+    r = tc(*cmd)
+elif a == ["status"]:
+    print("ok"); sys.exit(0)
+else:
+    die("usage: clear IFACE | block IFACE | limit IFACE DELAY_MS JITTER_MS LOSS_PCT | status")
+sys.stderr.write(r.stderr.decode(errors="ignore")); sys.exit(r.returncode)
+"""
+
+_SETUP_SCRIPT = r"""set -e
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+printf '%s' "$1" > "$tmp/helper"
+printf '%s\n' "$2" > "$tmp/sudoers"
+visudo -cf "$tmp/sudoers" >/dev/null
+install -d -m 755 -o root -g root /usr/local/libexec
+install -m 755 -o root -g root "$tmp/helper" /usr/local/libexec/tasklight-netctl
+install -m 440 -o root -g root "$tmp/sudoers" /etc/sudoers.d/tasklight-netctl
+rm -f /etc/sudoers.d/tasklight-tc
 echo done
-'''
+"""
+
+def helper_installed():
+    return os.path.isfile(HELPER_PATH) and os.access(HELPER_PATH, os.X_OK)
 
 def run_auto_setup_linux():
-    """
-    Allows passwordless sudo for tc via pkexec. The sudoers file is replaced
-    (not appended to) and validated with visudo before it is installed, so a
-    mistake can't lock the user out of sudo.
-    Returns (success, message).
-    """
-    import re, shutil, getpass
+    """Installs the fixed-purpose helper + a sudoers rule limited to it via
+    pkexec (one password prompt). The sudoers file is validated with visudo
+    first, and replaces the older broad `tc` rule. Returns (success, message)."""
+    import re, getpass
     user = getpass.getuser()
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user):
         return False, f"Unsupported user name for sudoers rule: {user!r}"
-    tc_path = os.path.realpath(shutil.which("tc") or "/usr/sbin/tc")
-    if not os.path.exists(tc_path):
+    if not shutil.which("tc") and not any(os.path.exists(p) for p in ("/usr/sbin/tc","/sbin/tc","/usr/bin/tc")):
         return False, "tc not found — install iproute2 first"
-    line = f"{user} ALL=(ALL) NOPASSWD: {tc_path}"
+    line = f"{user} ALL=(root) NOPASSWD: {HELPER_PATH}"
     try:
         result = subprocess.run(
-            ["pkexec", "bash", "-c", _SETUP_SCRIPT, "tasklight-setup", line],
+            ["pkexec", "bash", "-c", _SETUP_SCRIPT, "tasklight-setup", _HELPER_SRC, line],
             capture_output=True, timeout=60
         )
         if result.returncode == 0:
-            return True, "Setup complete — tc is now available without password"
+            return True, "Setup complete — network control works without a password"
         return False, result.stderr.decode(errors="ignore").strip() or "pkexec failed"
     except Exception as e:
         return False, str(e)
 
-# ── tc helpers (Linux) ────────────────────────────────────────────────────────
+# ── privileged execution (Linux) ──────────────────────────────────────────────
 
 # Session-cached sudo password — user authenticates once per session
 _sudo_password = None
@@ -203,67 +257,81 @@ def clear_sudo_password():
     global _sudo_password
     _sudo_password = None
 
-def _tc(args, iface=""):
-    """
-    Run tc with authentication priority:
-    1. Passwordless sudo (sudoers rule set up) — instant, no prompt
-    2. Cached session password via sudo -S — user typed once this session
-    3. pkexec — graphical polkit dialog
-    """
+def _priv(helper_args, tc_args):
+    """Run a network operation as root.
+    With the helper installed: sudo -n helper (no prompt), else pkexec helper.
+    Without it: legacy path (sudo -n tc / cached password / pkexec tc)."""
     global _sudo_password
+    if helper_installed():
+        try:
+            r = subprocess.run(["sudo", "-n", HELPER_PATH] + helper_args,
+                               capture_output=True, timeout=8)
+            if r.returncode == 0:
+                return True, ""
+        except Exception:
+            pass
+        try:
+            r = subprocess.run(["pkexec", HELPER_PATH] + helper_args,
+                               capture_output=True, timeout=30)
+            return r.returncode == 0, r.stderr.decode(errors="ignore").strip()
+        except Exception as e:
+            return False, str(e)
 
-    # 1. try passwordless sudo
     try:
-        r = subprocess.run(["sudo","-n","tc"]+args, capture_output=True, timeout=5)
+        r = subprocess.run(["sudo", "-n", "tc"] + tc_args, capture_output=True, timeout=5)
         if r.returncode == 0:
             return True, ""
     except Exception:
         pass
-
-    # 2. try cached password
     if _sudo_password:
         try:
-            pw_input = (_sudo_password + "\n").encode()
-            r = subprocess.run(["sudo","-S","tc"]+args,
-                               input=pw_input,
+            r = subprocess.run(["sudo", "-S", "tc"] + tc_args,
+                               input=(_sudo_password + "\n").encode(),
                                capture_output=True, timeout=5)
             if r.returncode == 0:
                 return True, ""
-            else:
-                # wrong password — clear cache
-                _sudo_password = None
+            _sudo_password = None
         except Exception:
             pass
-
-    # 3. pkexec graphical dialog
     try:
-        r = subprocess.run(["pkexec","tc"]+args, capture_output=True, timeout=30)
+        r = subprocess.run(["pkexec", "tc"] + tc_args, capture_output=True, timeout=30)
         return r.returncode == 0, r.stderr.decode(errors="ignore").strip()
     except Exception as e:
         return False, str(e)
 
 def _clear(iface):
+    ok, _ = _priv(["clear", iface], ["qdisc", "del", "dev", iface, "root"])
+    return ok
+
+def cleanup_stale(iface=""):
+    """Remove a leftover netem rule from a previous crashed run. Only acts if
+    the interface's root qdisc is netem (readable without privileges)."""
+    if PLATFORM != "linux":
+        return
+    iface = iface or get_default_interface()
+    if not iface or iface == "unknown":
+        return
     try:
-        # try passwordless first
-        r = subprocess.run(["sudo","-n","tc","qdisc","del","dev",iface,"root"],
-                           capture_output=True, timeout=3)
-        if r.returncode != 0:
-            subprocess.run(["pkexec","tc","qdisc","del","dev",iface,"root"],
-                           capture_output=True, timeout=10)
+        out = subprocess.check_output(["tc", "qdisc", "show", "dev", iface],
+                                      stderr=subprocess.DEVNULL, timeout=3).decode()
     except Exception:
-        pass
+        return
+    if "root" in out and "netem" in out:
+        _clear(iface)
 
 def _linux_limiter(iface, delay_ms, loss_ms, pkt_loss):
-    _clear(iface)
     args = ["qdisc","add","dev",iface,"root","netem",
             "delay",f"{delay_ms}ms",f"{loss_ms}ms","distribution","normal"]
     if pkt_loss > 0:
         args += ["loss",f"{pkt_loss}%"]
-    return _tc(args)
+    if not helper_installed():
+        _clear(iface)
+    return _priv(["limit", iface, str(delay_ms), str(loss_ms), str(pkt_loss)], args)
 
 def _linux_blocker(iface):
-    _clear(iface)
-    return _tc(["qdisc","add","dev",iface,"root","netem","loss","100%"])
+    if not helper_installed():
+        _clear(iface)
+    return _priv(["block", iface], ["qdisc","add","dev",iface,"root","netem","loss","100%"])
 
 # ── clumsy helpers (Windows) ──────────────────────────────────────────────────
 
@@ -311,11 +379,20 @@ def _win_blocker():
 
 # ── public API ────────────────────────────────────────────────────────────────
 
+import atexit
+def _atexit_cleanup():
+    try: stop_all(wait=True)
+    except Exception: pass
+atexit.register(_atexit_cleanup)
+
 def apply_limiter(iface, delay_ms, loss_ms, pkt_loss):
-    net_state.limiter_active = True
     if PLATFORM == "linux":
-        return _linux_limiter(iface, delay_ms, loss_ms, pkt_loss)
-    return _win_limiter(delay_ms, pkt_loss)
+        res = _linux_limiter(iface, delay_ms, loss_ms, pkt_loss)
+    else:
+        res = _win_limiter(delay_ms, pkt_loss)
+    net_state.limiter_active = bool(res and res[0])
+    if net_state.limiter_active and iface: net_state.interface = iface
+    return res
 
 def stop_limiter(iface):
     net_state.limiter_active = False
@@ -324,9 +401,10 @@ def stop_limiter(iface):
     else: _win_stop()
 
 def apply_blocker(iface):
-    net_state.blocker_active = True
-    if PLATFORM == "linux": return _linux_blocker(iface)
-    return _win_blocker()
+    res = _linux_blocker(iface) if PLATFORM == "linux" else _win_blocker()
+    net_state.blocker_active = bool(res and res[0])
+    if net_state.blocker_active and iface: net_state.interface = iface
+    return res
 
 def stop_blocker(iface):
     net_state.blocker_active = False

@@ -68,11 +68,14 @@ def _parse(hk):
     mods=frozenset(p for p in parts if p in _MOD)
     keys=[p for p in parts if p not in _MOD]
     return mods, keys[-1] if keys else ""
-def _matches(hk,key):
+def _matches(hk,key,loose=False):
+    """loose=True: extra held modifiers are tolerated (used for Stop/Quit so a
+    stuck or macro-held Shift/Ctrl can't disable the emergency keys)."""
     if not hk: return False   # empty keybind = disabled (see "Clear all keybinds")
     mods,main=_parse(hk)
     if not main: return False
-    return _cur_mods()==mods and _kn(key)==main
+    cur=_cur_mods()
+    return (mods<=cur if loose else cur==mods) and _kn(key)==main
 
 # ── QUIT (always first) ───────────────────────────────────────────────────────
 def emergency_quit():
@@ -185,7 +188,7 @@ def _on_press(key):
     except NameError: capturing = None
     if capturing:
         # only allow stop hotkey to escape capture mode
-        if _matches(settings.get("hk_stop"), key):
+        if _matches(settings.get("hk_stop"), key, loose=True):
             _kb_capturing[0] = None
             _kb_held_mods.clear()
             root.after(0, stop_all)
@@ -201,7 +204,7 @@ def _on_press(key):
         "hk_ghost":lambda:(_ghost_hk()),
     }
     for hk,fn in acts.items():
-        if _matches(settings.get(hk),key):
+        if _matches(settings.get(hk),key,loose=hk in ("hk_stop","hk_quit")):
             root.after(0,fn); return
 def _on_release(key): _mods.discard(_kn(key))
 def _jitter_hk():  humanizer.toggle_jitter_solo();  _refresh_mini()
@@ -223,6 +226,9 @@ _hkl.start()
 
 # ── root ──────────────────────────────────────────────────────────────────────
 root=tk.Tk()
+# remove a netem rule left behind by a previous crash (background, non-blocking)
+threading.Thread(target=network.cleanup_stale,
+                 args=(settings.get("net_iface") or "",),daemon=True).start()
 root.title("TaskLight")
 root.minsize(320,200)
 root.configure(bg=T("bg"))
@@ -328,11 +334,36 @@ tl=tk.Label(title_row,text="TaskLight",font=("Helvetica",13,"bold"),
             bg=T("bg"),fg=T("fg"))
 _reg(tl,"bg","bg"); _reg(tl,"fg","fg"); tl.pack(side="left",padx=4)
 
+def _fit_mini():
+    """Mini mode: size the window to its content (no empty black area)."""
+    if settings.get("mini_mode"):
+        root.update_idletasks()
+        h=root.winfo_reqheight()
+        if root.winfo_height()!=h or root.winfo_width()!=320:
+            root.geometry(f"320x{h}")
+
 def toggle_mini():
     mini=not settings.get("mini_mode"); settings.set("mini_mode",mini)
-    if mini: full_outer.pack_forget(); root.geometry("320x90"); mini_btn.config(text="⊞")
+    if mini: full_outer.pack_forget(); mini_btn.config(text="⊞"); _fit_mini()
     else:    full_outer.pack(fill="both",expand=True); root.geometry(""); mini_btn.config(text="⊟")
     _refresh_mini()
+
+# ── frameless window (own drag area + close button instead of the WM title bar)
+_drag={"x":0,"y":0}
+def _drag_start(ev): _drag["x"],_drag["y"]=ev.x_root-root.winfo_x(),ev.y_root-root.winfo_y()
+def _drag_move(ev):  root.geometry(f"+{ev.x_root-_drag['x']}+{ev.y_root-_drag['y']}")
+
+def _apply_frameless(on):
+    try:
+        root.withdraw(); root.overrideredirect(bool(on)); root.deiconify()
+        if on: close_btn.pack(side="right",padx=2,before=mini_btn)
+        else:  close_btn.pack_forget()
+        root.attributes("-topmost",bool(settings.get("always_on_top")))
+        frame_btn.config(fg=T("accent") if on else T("fg3"))
+    except Exception: pass
+
+def toggle_frameless():
+    v=not settings.get("frameless"); settings.set("frameless",v); _apply_frameless(v)
 
 def toggle_aot():
     v=not settings.get("always_on_top"); settings.set("always_on_top",v)
@@ -349,6 +380,7 @@ for text,cmd,attr_name in [
     ("☀" if settings.get("theme")=="dark" else "☾",toggle_theme,"theme_btn"),
     ("⊞" if settings.get("layout")=="horizontal" else "☰",toggle_layout,"layout_btn"),
     ("📌",toggle_aot,"aot_btn"),
+    ("▭",toggle_frameless,"frame_btn"),
 ]:
     b=tk.Button(title_row,text=text,command=cmd,bg=T("bg"),fg=T("fg2"),
                 relief="flat",font=("Helvetica",11),cursor="hand2",
@@ -358,6 +390,12 @@ for text,cmd,attr_name in [
     globals()[attr_name]=b
 
 aot_btn.config(fg=T("accent") if settings.get("always_on_top") else T("fg3"))
+frame_btn.config(fg=T("accent") if settings.get("frameless") else T("fg3"))
+close_btn=tk.Button(title_row,text="✕",command=lambda:emergency_quit(),bg=T("bg"),fg=T("red"),
+                    relief="flat",font=("Helvetica",11,"bold"),cursor="hand2",
+                    activebackground=T("bg"),bd=0)
+for _w in (title_row,tl):
+    _w.bind("<ButtonPress-1>",_drag_start); _w.bind("<B1-Motion>",_drag_move)
 
 status_var=tk.StringVar(value="●  Idle")
 status_lbl=tk.Label(root,textvariable=status_var,font=("Helvetica",9),
@@ -418,6 +456,8 @@ def _refresh_mini():
         ))
     else:
         sys_mini_lbl.config(text="")
+    try: _fit_mini()
+    except Exception: pass
 
 Wsep(root)
 
@@ -1765,6 +1805,18 @@ Wl(sb3,"Absolute: exact positions (screen size autodetected, override via screen
    sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
 Wb(sb3,"Recalibrate relative mouse",injector.recalibrate,pady=3).pack(anchor="w",pady=(0,4))
 
+# how mouse movement is recorded
+record_mode_var=tk.StringVar(value=settings.get("record_mode") or "positions")
+Wl(sb3,"Record mouse as:",ck="fg2").pack(fill="x",pady=(6,0))
+rm_row=Wf(sb3); rm_row.pack(fill="x")
+for _lbl,_val in [("Positions (desktop)","positions"),("Movement (games)","deltas")]:
+    Wrb(rm_row,_lbl,record_mode_var,_val,
+        cmd=lambda:settings.set("record_mode",record_mode_var.get()),bk="bg").pack(side="left",padx=(0,4))
+Wl(sb3,"Games that hide/lock the pointer (Roblox, FPS) need 'Movement': it records raw mouse "
+       "movement, never moves your cursor to a corner, and replays from wherever the pointer is. "
+       "'Positions' is for normal desktop clicking. Needs /dev/input access.",
+   sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
+
 # commands display
 def _make_cmd_box(parent, title, cmds):
     tf=tk.Frame(parent,bg=T("bg2"),highlightthickness=1,highlightbackground=T("bg3"))
@@ -1791,6 +1843,30 @@ for note in _sess_info["notes"]:
     tk.Label(sb3,text=f"ℹ  {note}",bg=T("bg"),fg=T("fg3"),
              font=("Helvetica",8),anchor="w",wraplength=270,justify="left"
              ).pack(fill="x",pady=1)
+
+# input access check / permission request
+Wl(sb3,"Input access",ck="fg2").pack(fill="x",pady=(8,0))
+access_lbl=tk.Label(sb3,text="",bg=T("bg"),fg=T("fg3"),font=("Helvetica",8),
+                    anchor="w",wraplength=270,justify="left")
+access_lbl.pack(fill="x",pady=(2,2))
+
+def _check_access():
+    lines=[]; bad=False
+    for label,ok,hint in injector.check_access():
+        lines.append(("✓ " if ok else "✗ ")+label+("" if ok else f"\n    → {hint}"))
+        bad = bad or not ok
+    access_lbl.config(text="\n".join(lines),fg=T("orange") if bad else T("green"))
+
+def _request_access():
+    ok,msg=injector.request_x11_access()
+    access_lbl.config(text=msg,fg=T("green") if ok else T("red"))
+
+btn_acc=Wf(sb3); btn_acc.pack(fill="x",pady=(0,4))
+Wb(btn_acc,"Check input access",_check_access,pady=3).pack(side="left",padx=(0,6))
+Wb(btn_acc,"Request remote-access permission",_request_access,pady=3).pack(side="left")
+Wl(sb3,"On Wayland the desktop may ask once to allow 'Remote Desktop' for the X11 input path. "
+       "Use the second button to get that prompt now instead of at an odd moment.",
+   sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(0,2))
 
 # action buttons + result label
 sess_result=tk.Label(sb3,text="",bg=T("bg"),fg=T("green"),
@@ -1857,7 +1933,9 @@ if _auto:
 _refresh_load_list()
 
 if settings.get("mini_mode"):
-    full_outer.pack_forget(); root.geometry("320x90"); mini_btn.config(text="⊞")
+    full_outer.pack_forget(); mini_btn.config(text="⊞"); _fit_mini()
+if settings.get("frameless"):
+    root.after(200,lambda:_apply_frameless(True))
 
 def _autosave():
     try: _push_settings()

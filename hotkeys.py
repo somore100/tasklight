@@ -127,6 +127,9 @@ class _EvdevListener:
         for path in evdev.list_devices():
             try:
                 dev = evdev.InputDevice(path)
+                if (dev.name or "").startswith("tasklight-"):
+                    dev.close()   # our own injected events must not trigger hotkeys
+                    continue
                 caps = dev.capabilities().get(e.EV_KEY, [])
                 # heuristic: only keep devices that look like real keyboards
                 if e.KEY_A in caps and e.KEY_ENTER in caps:

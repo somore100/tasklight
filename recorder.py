@@ -16,8 +16,9 @@ class _EvdevMouseListener:
     cursor itself, since Wayland won't report its position. Deltas are raw
     counts, so results are exact only with a flat pointer-acceleration profile."""
 
-    def __init__(self, on_move, on_click, start_pos):
+    def __init__(self, on_move, on_click, start_pos, on_delta=None):
         self._on_move, self._on_click = on_move, on_click
+        self._on_delta = on_delta   # set → raw delta mode (no position tracking)
         self._x, self._y = start_pos
         self._running = False
         self._devices = []
@@ -75,6 +76,16 @@ class _EvdevMouseListener:
                 for fd in ready:
                     dev = by_fd[fd]
                     for ev in dev.read():
+                        if self._on_delta:
+                            if ev.type == e.EV_REL and ev.code == e.REL_X: dx += ev.value
+                            elif ev.type == e.EV_REL and ev.code == e.REL_Y: dy += ev.value
+                            elif ev.type == e.EV_KEY and ev.code in (e.BTN_LEFT, e.BTN_RIGHT) \
+                                    and ev.value in (0, 1):
+                                self._on_click(0, 0, "right" if ev.code == e.BTN_RIGHT else "left",
+                                               bool(ev.value))
+                            elif ev.type == e.EV_SYN and (dx or dy):
+                                self._on_delta(dx, dy); dx = dy = 0
+                            continue
                         if ev.type == e.EV_REL and ev.code == e.REL_X: dx += ev.value
                         elif ev.type == e.EV_REL and ev.code == e.REL_Y: dy += ev.value
                         elif ev.type == e.EV_ABS and ev.code in (e.ABS_X, e.ABS_Y):
@@ -120,7 +131,12 @@ def start_recording():
     # record starting mouse position as first event
     # so playback always returns to the start on each loop
     use_evdev = _use_evdev_mouse()
-    if use_evdev:
+    delta_mode = (settings.get("record_mode") == "deltas"
+                  and injector.PLATFORM == "linux" and _EvdevMouseListener.available())
+    if delta_mode:
+        use_evdev = True
+        state.start_pos = None          # no cursor parking, nothing to return to
+    elif use_evdev:
         # Wayland can't report the cursor position: park it in the top-left
         # corner so the tracked position starts exact.
         injector.park_cursor()
@@ -137,10 +153,17 @@ def start_recording():
         if state.is_recording:
             state.events.append(("move", x, y, time.time()))
 
+    def on_delta(dx, dy):
+        if state.is_recording:
+            state.events.append(("rmove", dx, dy, time.time()))
+
     def on_click(x, y, button, pressed):
         if state.is_recording:
             name = button if isinstance(button, str) else button.name
-            state.events.append(("click", x, y, name, pressed, time.time()))
+            if delta_mode:
+                state.events.append(("rclick", name, bool(pressed), time.time()))
+            else:
+                state.events.append(("click", x, y, name, pressed, time.time()))
 
     def on_key_press(key):
         if state.is_recording:
@@ -157,7 +180,8 @@ def start_recording():
             state.events.append(("key_up", name, time.time()))
 
     if use_evdev:
-        ml = _EvdevMouseListener(on_move, on_click, state.start_pos)
+        ml = _EvdevMouseListener(on_move, on_click, state.start_pos or (0, 0),
+                                 on_delta=on_delta if delta_mode else None)
         try:
             ml.start()
         except Exception:

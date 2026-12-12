@@ -278,12 +278,19 @@ def move_smooth(tx, ty, steps=8):
         move(int(sx + (tx-sx)*t), int(sy + (ty-sy)*t))
         time.sleep(0.008)
 
+# what we pressed through the pyautogui/XTest path. On GNOME Wayland any XTest
+# call from an XWayland client pops the "Remote Desktop" permission dialog, so
+# release_all() must only touch inputs that are actually held.
+_held_keys = set()
+_held_btns = set()
+
 def _button(x, y, button, down):
     """x/y None → click in place without moving (needed on Wayland, where the
     real cursor position can't be read)."""
     if MOUSE_BACKEND == "pyautogui":
         btn = pyautogui.RIGHT if button == "right" else pyautogui.LEFT
         kw = {} if x is None else {"x": int(x), "y": int(y)}
+        (_held_btns.add if down else _held_btns.discard)(button)
         try: (pyautogui.mouseDown if down else pyautogui.mouseUp)(button=btn, **kw)
         except: pass
         return
@@ -320,6 +327,7 @@ def key_down(name):
                 _uinput_keyboard.syn()
                 return
         except: pass
+    _held_keys.add(str(name))
     try: pyautogui.keyDown(str(name))
     except: pass
 
@@ -333,6 +341,7 @@ def key_up(name):
                 _uinput_keyboard.syn()
                 return
         except: pass
+    _held_keys.discard(str(name))
     try: pyautogui.keyUp(str(name))
     except: pass
 
@@ -354,14 +363,73 @@ def release_all():
                 except: pass
             _uinput_keyboard.syn()
         except: pass
-    # also release common pyautogui keys just in case
-    for k in ["shift","ctrl","alt","w","a","s","d","space","lshift","rshift"]:
+    # release only what is actually held (no needless XTest calls)
+    for k in list(_held_keys):
         try: pyautogui.keyUp(k)
         except: pass
-    # release mouse buttons
-    for btn in ("left", "right"):
-        _button(None, None, btn, False)
+        _held_keys.discard(k)
+    if _uinput_rel is not None:
+        for btn in ("left", "right"):
+            try: rel_button(btn, False)
+            except Exception: pass
+    if MOUSE_BACKEND == "pyautogui":
+        for btn in list(_held_btns):
+            _button(None, None, btn, False)
+    else:
+        for btn in ("left", "right"):   # uinput: harmless, no portal involved
+            _button(None, None, btn, False)
 
+
+def check_access():
+    """Report which input routes are usable right now. Returns list of
+    (label, ok, hint)."""
+    import glob
+    out = []
+    readable = [p for p in glob.glob("/dev/input/event*") if os.access(p, os.R_OK)]
+    out.append(("Read keyboard/mouse (/dev/input)", bool(readable),
+                "" if readable else "add your user to the 'input' group, then log out/in"))
+    ui = os.access("/dev/uinput", os.W_OK)
+    out.append(("Inject input (/dev/uinput)", ui,
+                "" if ui else "needs a udev rule or the 'input' group (see BUILD_README.md)"))
+    return out
+
+def request_x11_access():
+    """Deliberately make one harmless XTest call so a Wayland desktop shows its
+    'Remote Desktop' permission prompt now (instead of at some random moment).
+    Returns (ok, message)."""
+    try:
+        pyautogui.keyUp("shift")   # releasing an unheld key changes nothing
+        return True, "Done. If your desktop asked for permission, allow it; otherwise none is needed."
+    except Exception as e:
+        return False, f"X11 input path unavailable: {e}"
+
+def _rel_dev():
+    """Relative uinput device, opened on demand (used by delta playback)."""
+    if _uinput_rel is None:
+        _open_rel(); time.sleep(0.15)
+    return _uinput_rel
+
+def rel_move(dx, dy):
+    """Raw relative movement exactly as recorded (no rel_scale, no position
+    tracking). For games that lock/hide the pointer."""
+    from evdev import ecodes as e
+    dev = _rel_dev()
+    dx, dy = int(dx), int(dy)
+    n = max(1, max(abs(dx), abs(dy)) // 60 + 1)
+    sx = sy = 0
+    for i in range(1, n + 1):
+        cx, cy = round(dx * i / n) - sx, round(dy * i / n) - sy
+        sx += cx; sy += cy
+        if cx: dev.write(e.EV_REL, e.REL_X, cx)
+        if cy: dev.write(e.EV_REL, e.REL_Y, cy)
+        dev.syn()
+        if n > 1: time.sleep(0.001)
+
+def rel_button(button, down):
+    from evdev import ecodes as e
+    dev = _rel_dev()
+    dev.write(e.EV_KEY, _btn_code(button), 1 if down else 0)
+    dev.syn()
 
 def close():
     release_all()

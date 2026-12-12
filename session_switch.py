@@ -14,6 +14,10 @@ import os, subprocess, platform
 PLATFORM = platform.system().lower()
 
 
+def _gdm_conf():
+    return "/etc/gdm3/custom.conf" if os.path.exists("/etc/gdm3/custom.conf") else "/etc/gdm/custom.conf"
+
+
 def detect_session():
     """Returns 'wayland' | 'x11' | 'unknown'"""
     xdg = os.environ.get("XDG_SESSION_TYPE", "").lower()
@@ -73,14 +77,14 @@ def get_switch_info():
 
     if dm == "gdm":
         info["to_x11_cmds"] = [
-            "sudo sed -i 's/#WaylandEnable=false/WaylandEnable=false/' /etc/gdm3/custom.conf",
+            f"sudo sed -i 's/#WaylandEnable=false/WaylandEnable=false/' {_gdm_conf()}",
             "# Then log out and log back in",
         ]
         info["to_wayland_cmds"] = [
-            "sudo sed -i 's/WaylandEnable=false/#WaylandEnable=false/' /etc/gdm3/custom.conf",
+            f"sudo sed -i 's/WaylandEnable=false/#WaylandEnable=false/' {_gdm_conf()}",
             "# Then log out and log back in",
         ]
-        info["notes"].append("GDM detected — edits /etc/gdm3/custom.conf")
+        info["notes"].append(f"GDM detected — edits {_gdm_conf()}")
         info["notes"].append("You must log out and back in after switching.")
 
     elif dm == "sddm":
@@ -119,11 +123,13 @@ def run_switch_to_x11(dm):
     if dm == "gdm":
         script = """#!/bin/bash
 set -e
+CONF=/etc/gdm/custom.conf
+[ -f /etc/gdm3/custom.conf ] && CONF=/etc/gdm3/custom.conf
 # Uncomment or add WaylandEnable=false in gdm3 config
-if grep -q "^#WaylandEnable=false" /etc/gdm3/custom.conf; then
-    sed -i 's/#WaylandEnable=false/WaylandEnable=false/' /etc/gdm3/custom.conf
-elif ! grep -q "^WaylandEnable=false" /etc/gdm3/custom.conf; then
-    echo "WaylandEnable=false" >> /etc/gdm3/custom.conf
+if grep -q "^#WaylandEnable=false" $CONF; then
+    sed -i 's/#WaylandEnable=false/WaylandEnable=false/' $CONF
+elif ! grep -q "^WaylandEnable=false" $CONF; then
+    echo "WaylandEnable=false" >> $CONF
 fi
 echo "done"
 """
@@ -131,13 +137,9 @@ echo "done"
         return False, f"Auto-switch not supported for {dm} — follow manual steps."
 
     try:
-        import tempfile
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.sh', delete=False) as f:
-            f.write(script); tmp = f.name
-        os.chmod(tmp, 0o755)
-        result = subprocess.run(["pkexec", "bash", tmp],
+        # script is passed inline: no user-writable temp file for root to run
+        result = subprocess.run(["pkexec", "bash", "-c", script],
                                 capture_output=True, timeout=30)
-        os.unlink(tmp)
         if result.returncode == 0:
             return True, "Done — log out and back in to switch to X11."
         return False, result.stderr.decode(errors="ignore").strip() or "pkexec failed"
@@ -150,8 +152,10 @@ def run_switch_to_wayland(dm):
     if dm == "gdm":
         script = """#!/bin/bash
 set -e
-if grep -q "^WaylandEnable=false" /etc/gdm3/custom.conf; then
-    sed -i 's/^WaylandEnable=false/#WaylandEnable=false/' /etc/gdm3/custom.conf
+CONF=/etc/gdm/custom.conf
+[ -f /etc/gdm3/custom.conf ] && CONF=/etc/gdm3/custom.conf
+if grep -q "^WaylandEnable=false" $CONF; then
+    sed -i 's/^WaylandEnable=false/#WaylandEnable=false/' $CONF
 fi
 echo "done"
 """
@@ -159,13 +163,9 @@ echo "done"
         return False, f"Auto-switch not supported for {dm}."
 
     try:
-        import tempfile
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.sh', delete=False) as f:
-            f.write(script); tmp = f.name
-        os.chmod(tmp, 0o755)
-        result = subprocess.run(["pkexec", "bash", tmp],
+        # script is passed inline: no user-writable temp file for root to run
+        result = subprocess.run(["pkexec", "bash", "-c", script],
                                 capture_output=True, timeout=30)
-        os.unlink(tmp)
         if result.returncode == 0:
             return True, "Done — log out and back in to switch to Wayland."
         return False, result.stderr.decode(errors="ignore").strip() or "pkexec failed"

@@ -14,12 +14,34 @@ def _events_to_list(events):
     """Convert tuples to lists for JSON serialisation."""
     return [list(e) for e in events]
 
+# event kind -> expected length (incl. trailing timestamp)
+_EVENT_LEN = {"move": 4, "click": 6, "key": 3, "key_down": 3, "key_up": 3,
+              "rmove": 4, "rclick": 4}   # r* = raw relative (game) events
+
 def _list_to_events(lst):
-    """Restore: booleans come back as bool from JSON — fix pressed field."""
+    """Validate and restore events. Raises ValueError on malformed data so a
+    bad preset can't crash playback midway."""
+    if not isinstance(lst, list):
+        raise ValueError("preset events must be a list")
     out = []
-    for e in lst:
-        if e[0] == "click":
-            # ensure pressed is bool
+    for n, e in enumerate(lst):
+        if not isinstance(e, (list, tuple)) or not e:
+            raise ValueError(f"event {n} is malformed")
+        e = list(e)
+        kind = e[0]
+        if kind not in _EVENT_LEN or len(e) != _EVENT_LEN[kind]:
+            raise ValueError(f"event {n}: bad or unknown type {kind!r}")
+        if not isinstance(e[-1], (int, float)) or isinstance(e[-1], bool):
+            raise ValueError(f"event {n}: bad timestamp")
+        if kind == "rmove" and not all(isinstance(v, (int, float)) for v in e[1:3]):
+            raise ValueError(f"event {n}: bad delta")
+        if kind == "rclick":
+            e[2] = bool(e[2])
+        if kind == "move" and not all(isinstance(v, (int, float)) for v in e[1:3]):
+            raise ValueError(f"event {n}: bad coordinates")
+        if kind == "click":
+            if not all(isinstance(v, (int, float)) for v in e[1:3]):
+                raise ValueError(f"event {n}: bad coordinates")
             e[4] = bool(e[4])
         out.append(tuple(e))
     return out
@@ -70,8 +92,7 @@ def save_json(name, events, folder=None):
     path = os.path.join(folder, f"{name}.json")
     data = {"name": name, "events": _events_to_list(events)}
     raw  = json.dumps(data, indent=2).encode()
-    with open(path, "wb") as f:
-        f.write(raw)
+    settings.atomic_write(path, raw)
     return path, _size_str(raw)
 
 def load_json(path):
@@ -87,8 +108,7 @@ def save_gz(name, events, folder=None):
     path = os.path.join(folder, f"{name}.tljson.gz")
     data = {"name": name, "events": _events_to_list(events)}
     raw  = json.dumps(data).encode()
-    with gzip.open(path, "wb") as f:
-        f.write(raw)
+    settings.atomic_write(path, gzip.compress(raw))
     ratio = len(raw) / max(os.path.getsize(path), 1)
     return path, _size_str(raw), f"{ratio:.1f}x"
 

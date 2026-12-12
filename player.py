@@ -20,6 +20,15 @@ def _return_to_start():
         except: pass
 
 def play(speed=1.0, loop=1):
+    try:
+        _play(speed, loop)
+    finally:
+        try: injector.release_all()
+        except Exception: pass
+        state.is_playing = False
+
+
+def _play(speed=1.0, loop=1):
     if not state.events: return
     events = list(state.events)
     if not events: return
@@ -48,7 +57,8 @@ def play(speed=1.0, loop=1):
         run_count += 1
 
         # ── return to start position at beginning of each loop ──
-        _return_to_start()
+        if not any(ev[0] in ("rmove", "rclick") for ev in events[:50]):
+            _return_to_start()   # raw-delta (game) recordings have no start position
         if state.stop_flag or state.quit_flag: break
 
         if not events: break
@@ -103,6 +113,15 @@ def play(speed=1.0, loop=1):
                                 next_t = events[i+1][-1]
                                 gap_ms = max(20, (next_t - event[-1]) * 1000 / speed * 0.8)
                             duplicator.addon_duplicate(x, y, button=btn, after_delay_ms=gap_ms)
+
+                elif kind == "rmove":
+                    _, dx, dy, _ = event
+                    injector.rel_move(dx, dy)
+
+                elif kind == "rclick":
+                    _, btn, pressed, _ = event
+                    if not state.ghost_mode_active:
+                        injector.rel_button(btn, pressed)
 
                 elif kind == "key":
                     _, key, _ = event

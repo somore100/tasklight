@@ -78,6 +78,8 @@ DEFAULTS = {
     "feedback_endpoint": "",   # optional HTTPS relay for direct feedback sending (see feedback.py)
 
     # mouse injection backend (see injector.py)
+    "record_mode":    "positions",  # "positions" (desktop) | "deltas" (games with a locked pointer)
+    "frameless":      False,
     "mouse_mode":     "auto",   # "auto" | "absolute" | "relative" | "pyautogui"
     "screen_w":       0,        # 0 = autodetect (absolute mode)
     "screen_h":       0,

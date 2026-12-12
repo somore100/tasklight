@@ -38,6 +38,25 @@ _PATH = os.path.join(_app_dir(), "settings.json")
 _data = {}
 
 
+def atomic_write(path, data: bytes):
+    """Write via temp file + rename (never leaves a half-written file) with
+    owner-only permissions."""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+
 def load():
     global _data
     _data = dict(DEFAULTS)
@@ -46,14 +65,14 @@ def load():
             with open(_PATH) as f:
                 _data.update(json.load(f))
         except Exception:
-            pass
+            # corrupt file: keep a copy so presets aren't silently overwritten
+            try: os.replace(_PATH, _PATH + ".corrupt")
+            except OSError: pass
 
 
 def save():
     try:
-        os.makedirs(os.path.dirname(_PATH), exist_ok=True)
-        with open(_PATH, "w") as f:
-            json.dump(_data, f, indent=2)
+        atomic_write(_PATH, json.dumps(_data, indent=2).encode())
     except Exception:
         pass
 
@@ -63,6 +82,8 @@ def get(key):
 
 
 def set(key, value):
+    if key in _data and _data[key] == value:
+        return   # unchanged: skip the disk write
     _data[key] = value
     save()
 

@@ -101,7 +101,8 @@ def _get_gpu():
 
 _prev_disk = None
 _prev_net  = None
-_prev_time = None
+_prev_time = None       # disk sample time
+_prev_net_time = None   # network sample time (separate: shared one skewed dt)
 
 def _get_disk_io():
     global _prev_disk, _prev_time
@@ -121,19 +122,19 @@ def _get_disk_io():
     return None, None
 
 def _get_net_io():
-    global _prev_net, _prev_time
+    global _prev_net, _prev_net_time
     if not PSUTIL: return None, None
     try:
         now  = time.time()
         curr = psutil.net_io_counters()
-        if _prev_net:
-            dt = now - _prev_time if _prev_time else 1.0
+        if _prev_net and _prev_net_time:
+            dt = now - _prev_net_time
             if dt > 0:
                 up   = (curr.bytes_sent - _prev_net.bytes_sent)   / dt / 1024**2
                 down = (curr.bytes_recv - _prev_net.bytes_recv)   / dt / 1024**2
-                _prev_net  = curr
+                _prev_net  = curr; _prev_net_time = now
                 return round(up, 2), round(down, 2)
-        _prev_net = curr
+        _prev_net = curr; _prev_net_time = now
     except: pass
     return None, None
 
