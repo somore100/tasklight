@@ -1,3 +1,7 @@
+# TaskLight · presets.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """
 presets.py — save/load recorded events in three formats:
   - in-app   : stored inside settings.json under "presets" key

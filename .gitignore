@@ -17,3 +17,6 @@ settings.json
 settings.json.corrupt
 presets/
 CLAUDE-SECURITY-*/
+*.log
+*.log.*
+build_info.py

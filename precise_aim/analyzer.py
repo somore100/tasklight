@@ -1,3 +1,7 @@
+# TaskLight · precise_aim/analyzer.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """Run algorithms over a recording; compare and rate them."""
 import json, math, os
 from .algorithms import FeatureExtractor, ALGORITHMS, Hybrid, PROFILES

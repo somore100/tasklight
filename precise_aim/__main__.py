@@ -1,3 +1,7 @@
+# TaskLight · precise_aim/__main__.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """
 python -m precise_aim synth OUT.json [--seconds 30] [--seed 1]
 python -m precise_aim record OUT.json [--seconds 20]

@@ -1,7 +1,15 @@
+# TaskLight · tasklight_windows.spec
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 # tasklight_windows.spec — PyInstaller spec (Windows)
 # Run ON WINDOWS: pyinstaller tasklight_windows.spec --clean --noconfirm
 
 block_cipher = None
+
+import os, time   # build stamp shown in the app (see version.py)
+with open(os.path.join(SPECPATH, 'build_info.py'), 'w') as f:
+    f.write('BUILD = "%s"\n' % time.strftime('%Y-%m-%d %H:%M'))
 
 a = Analysis(
     ['main.py'],

@@ -1,3 +1,7 @@
+# TaskLight · config.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 DEFAULTS = {
     # hotkeys
     "hk_quit":          "f9",
@@ -9,6 +13,8 @@ DEFAULTS = {
     "hk_net_blocker":   "f3",
     "hk_dup_solo":      "f4",
     "hk_ghost":         "",
+    "hk_show":          "ctrl+shift+t",   # show / hide the window
+    "start_hidden":     False,
 
     # playback
     "speed":    "1.0",
@@ -80,6 +86,7 @@ DEFAULTS = {
     # mouse injection backend (see injector.py)
     "record_mode":    "positions",  # "positions" (desktop) | "deltas" (games with a locked pointer)
     "frameless":      False,
+    "design":         "list",   # "list" (all sections) | "tabs" (one at a time)
     "mouse_mode":     "auto",   # "auto" | "absolute" | "relative" | "pyautogui"
     "screen_w":       0,        # 0 = autodetect (absolute mode)
     "screen_h":       0,

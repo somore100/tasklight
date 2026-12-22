@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# TaskLight · build_packages.sh
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 # Build Linux packages from one PyInstaller binary.
 #   ./build_packages.sh                 # deb + rpm + tar.gz
 #   ./build_packages.sh deb             # just one (deb | rpm | tar)

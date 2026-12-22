@@ -1,3 +1,7 @@
+# TaskLight · injector.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """
 injector.py
 ───────────
@@ -14,6 +18,9 @@ no way to read the cursor position, so they track it internally.
 import time, platform, os
 import pyautogui
 import settings
+import logging
+
+log = logging.getLogger("tasklight.injector")
 
 PLATFORM   = platform.system().lower()
 KB_BACKEND = "pyautogui"   # "evdev" | "pyautogui"
@@ -27,6 +34,7 @@ _uinput_keyboard = None
 _uinput_abs = None
 _uinput_rel = None
 _pos = None          # tracked cursor position (uinput backends only)
+_abs_last = (0, 0)   # last raw value written to the absolute device
 _calibrated = False  # relative backend: cursor known to be at _pos
 
 pyautogui.FAILSAFE = False
@@ -96,6 +104,8 @@ def _open_abs():
                    (e.ABS_Y, AbsInfo(0, 0, _ABS_MAX, 0, 0, 0))],
     }
     _uinput_abs = UInput(cap, name="tasklight-mouse-abs", version=0x3)
+    global _abs_last
+    _abs_last = (0, 0)   # a new device reports 0,0
 
 def _open_rel():
     global _uinput_rel
@@ -132,6 +142,8 @@ def apply_mouse_mode():
                               "'input' group or add a udev rule, then restart")
                 mode = "pyautogui"
     MOUSE_BACKEND = mode
+    log.info("mouse backend=%s keyboard backend=%s screen=%s %s",
+             mode, KB_BACKEND, screen_size(), MOUSE_NOTE)
     return MOUSE_BACKEND
 
 
@@ -162,6 +174,12 @@ _KEY_MAP = {
     "numstar":  "KEY_KPASTERISK","numslash": "KEY_KPSLASH",
     "numdot":   "KEY_KPDOT",    "numenter": "KEY_KPENTER",
     "numlock":  "KEY_NUMLOCK",
+    # names pynput gives the recorder
+    "ctrl_l": "KEY_LEFTCTRL",   "ctrl_r": "KEY_RIGHTCTRL",
+    "shift_l": "KEY_LEFTSHIFT", "shift_r": "KEY_RIGHTSHIFT",
+    "alt_l": "KEY_LEFTALT",     "alt_r": "KEY_RIGHTALT",   "alt_gr": "KEY_RIGHTALT",
+    "cmd": "KEY_LEFTMETA",      "cmd_r": "KEY_RIGHTMETA",
+    "page_up": "KEY_PAGEUP",    "page_down": "KEY_PAGEDOWN", "caps_lock": "KEY_CAPSLOCK",
     "key.space":    "KEY_SPACE",   "key.enter":   "KEY_ENTER",
     "key.tab":      "KEY_TAB",     "key.shift":   "KEY_LEFTSHIFT",
     "key.ctrl":     "KEY_LEFTCTRL","key.alt":     "KEY_LEFTALT",
@@ -190,6 +208,14 @@ def _btn_code(button):
 def _dev():
     return _uinput_abs if MOUSE_BACKEND == "absolute" else _uinput_rel
 
+_warned = set()
+
+def _warn_once(what, ex):
+    """Injection runs hundreds of times a second: report each failure once."""
+    if what not in _warned:
+        _warned.add(what)
+        log.warning("%s failed: %s", what, ex)
+
 def position():
     """Current cursor position, or None when it can't be known
     (uinput backends before the first injected move)."""
@@ -205,9 +231,18 @@ def _abs_move(x, y):
     w, h = screen_size()
     ax = max(0, min(_ABS_MAX, int(x * _ABS_MAX / max(1, w - 1))))
     ay = max(0, min(_ABS_MAX, int(y * _ABS_MAX / max(1, h - 1))))
+    global _abs_last
+    if (ax, ay) == _abs_last:
+        # The kernel drops absolute events that repeat the device's current
+        # value, so the cursor would not move back if the real mouse had moved
+        # it meanwhile (and a move to 0,0 on a new device did nothing at all).
+        # Step one unit aside first.
+        _uinput_abs.write(e.EV_ABS, e.ABS_X, ax - 1 if ax else ax + 1)
+        _uinput_abs.syn()
     _uinput_abs.write(e.EV_ABS, e.ABS_X, ax)
     _uinput_abs.write(e.EV_ABS, e.ABS_Y, ay)
     _uinput_abs.syn()
+    _abs_last = (ax, ay)
 
 def _rel_by(dx, dy):
     """Send a relative move in small chunks so pointer acceleration stays tame."""
@@ -268,7 +303,8 @@ def move(x, y):
         else:
             if not _calibrated: recalibrate()
             _rel_by(x - _pos[0], y - _pos[1]); _pos = (x, y)
-    except: pass
+    except Exception as ex:
+        _warn_once("move", ex)
 
 def move_smooth(tx, ty, steps=8):
     p = position()

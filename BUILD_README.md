@@ -101,6 +101,34 @@ The app is not signed or notarised, so first launch needs right-click → Open.
 
 ---
 
+## Testing
+
+```bash
+./test.sh
+```
+
+Runs syntax checks, logic tests (`tests/`), opens the window briefly from a
+temporary copy, and test-builds the packages. It never moves the mouse or types.
+Recording, playback and dragging in a real game still need a manual try.
+
+---
+
+## Ownership headers
+
+Every source file starts with a 3-line header (project, "Original work by
+somore100" + repo URL, copyright + license). It is generated from
+`.provenance.toml`:
+
+```bash
+python3 tools/provenance.py           # preview
+python3 tools/provenance.py --apply   # write / update headers
+```
+
+`./test.sh` fails if a new file has no header. Files that already carry another
+copyright notice are skipped, never overwritten.
+
+---
+
 ## File layout after build
 
 ```

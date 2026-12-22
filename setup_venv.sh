@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# TaskLight · setup_venv.sh
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 # TaskLight — one-shot venv setup.
 # Run this from the tasklight/ source folder:
 #   ./setup_venv.sh

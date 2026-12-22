@@ -1,3 +1,7 @@
+# TaskLight · duplicator.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """
 duplicator.py — Click Duplicator
 Fires N extra clicks within the gap after a real click.

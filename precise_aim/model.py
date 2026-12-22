@@ -1,3 +1,7 @@
+# TaskLight · precise_aim/model.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """Data model: raw relative-mouse samples and recordings (save/load as JSON)."""
 import json, time
 from dataclasses import dataclass, field

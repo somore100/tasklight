@@ -1,8 +1,12 @@
+# TaskLight · main.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """TaskLight V5 — main.py"""
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading, os, sys, time
-import version, feedback, feedback_ui
+import version, feedback, feedback_ui, applog, log_ui
 import settings, state, config, recorder, player, humanizer, presets, network, fps, duplicator, sysmon, injector, session_switch, hotkeys
 from network import net_state as _ns
 from sysmon import sys_state as _ss
@@ -11,6 +15,7 @@ from duplicator import dup_state as _ds
 
 # ── boot ──────────────────────────────────────────────────────────────────────
 settings.load()
+applog.setup()
 injector.setup()   # detect evdev/uinput or fall back to pyautogui
 state.ghost_mode_active = bool(settings.get("ghost_mode"))
 
@@ -49,10 +54,9 @@ def apply_theme():
         except: pass
     _apply_ttk_style()
 
-def toggle_theme():
-    settings.set("theme","light" if settings.get("theme")=="dark" else "dark")
+def set_theme(name):
+    settings.set("theme",name)
     apply_theme()
-    theme_btn.config(text="☀" if settings.get("theme")=="dark" else "☾")
 
 # ── hotkeys ───────────────────────────────────────────────────────────────────
 # GlobalListener (hotkeys.py) delivers already-normalized lowercase key-name
@@ -96,19 +100,36 @@ def emergency_quit():
 
 # ── core ──────────────────────────────────────────────────────────────────────
 _ml=_kl=None
-def toggle_record():
+def toggle_record(from_button=False):
+    if state.is_recording:
+        _finish_recording(from_button,"hk_record"); return
+    if not _stop_playback(): return       # never record our own playback
     global _ml,_kl
-    if not state.is_recording:
-        _ml,_kl=recorder.start_recording(); set_status("recording")
-    else:
-        recorder.stop_recording(_ml,_kl)
-        state.current_preset_name=""
-        set_status("idle",f"({len(state.events)} events)")
-        _refresh_mini()
+    _ml,_kl=recorder.start_recording(); set_status("recording")
+
+def _finish_recording(from_button,hk):
+    """from_button: stopped by clicking in the window, else by the hotkey `hk`."""
+    global _ml,_kl
+    if _ml is None: return
+    if from_button: recorder.trim_stop_click(state.events)
+    else:           recorder.trim_stop_hotkey(state.events,settings.get(hk))
+    recorder.stop_recording(_ml,_kl); _ml=_kl=None
+    state.current_preset_name=""
+    set_status("idle",f"({len(state.events)} events)")
+    _refresh_mini()
+
+def _stop_playback():
+    """True once nothing is playing."""
+    if _play_thread and _play_thread.is_alive():
+        state.stop_flag=True
+        _play_thread.join(1.0)
+        if _play_thread.is_alive(): return False
+    return True
 
 _play_thread=None
-def start_playback():
+def start_playback(from_button=False):
     global _play_thread
+    if state.is_recording: _finish_recording(from_button,"hk_play")
     if not state.events: set_status("idle","nothing recorded"); return
     if _play_thread and _play_thread.is_alive():
         if not state.stop_flag: return          # already playing
@@ -126,7 +147,8 @@ def start_playback():
     _play_thread=threading.Thread(target=_run,daemon=True)
     _play_thread.start()
 
-def stop_all():
+def stop_all(from_button=False):
+    if state.is_recording: _finish_recording(from_button,"hk_stop")
     state.stop_flag    = True
     state.is_recording = False
     state.is_playing   = False
@@ -202,6 +224,7 @@ def _on_press(key):
         "hk_net_blocker":lambda:(_blocker_hk()),
         "hk_dup_solo":lambda:(_dup_hk()),
         "hk_ghost":lambda:(_ghost_hk()),
+        "hk_show":lambda:(toggle_window()),
     }
     for hk,fn in acts.items():
         if _matches(settings.get(hk),key,loose=hk in ("hk_stop","hk_quit")):
@@ -223,9 +246,12 @@ def _blocker_hk():
 
 _hkl=hotkeys.GlobalListener(on_press=_on_press,on_release=_on_release)
 _hkl.start()
+applog.log.info("hotkey backend=%s %s",hotkeys.BACKEND,hotkeys.BACKEND_WARNING)
 
 # ── root ──────────────────────────────────────────────────────────────────────
 root=tk.Tk()
+root.report_callback_exception=lambda kind,value,tb: applog.log.error(
+    "error in a window action",exc_info=(kind,value,tb))
 # remove a netem rule left behind by a previous crash (background, non-blocking)
 threading.Thread(target=network.cleanup_stale,
                  args=(settings.get("net_iface") or "",),daemon=True).start()
@@ -306,9 +332,13 @@ def Wsep(p):
 
 # ── collapsible section ───────────────────────────────────────────────────────
 class Section:
+    all=[]
     def __init__(self,parent,title,key,padx=10):
         self._key=key; self._open=bool(settings.get(key)); self._px=padx
-        self.hdr=Wf(parent); self.hdr.pack(fill="x",padx=padx,pady=(4,0))
+        self.title=title
+        self.box=Wf(parent); self.box.pack(fill="x")
+        Section.all.append(self)
+        self.hdr=Wf(self.box); self.hdr.pack(fill="x",padx=padx,pady=(4,0))
         self._arr=tk.Label(self.hdr,text="▼" if self._open else "▶",
                            font=("Helvetica",8),cursor="hand2",bg=T("bg"),fg=T("fg3"))
         _reg(self._arr,"bg","bg");_reg(self._arr,"fg","fg3")
@@ -316,9 +346,14 @@ class Section:
         lbl=tk.Label(self.hdr,text=title.upper(),font=("Helvetica",8,"bold"),
                      cursor="hand2",bg=T("bg"),fg=T("fg3"))
         _reg(lbl,"bg","bg");_reg(lbl,"fg","fg3"); lbl.pack(side="left")
-        self.body=Wf(parent)
+        self.body=Wf(self.box)
         if self._open: self.body.pack(fill="x",padx=padx,pady=(1,3),after=self.hdr)
         for w in (self.hdr,self._arr,lbl): w.bind("<Button-1>",self._toggle)
+    def expand(self,open_):
+        """Show or hide the body (does not change the saved state)."""
+        self._open=open_; self._arr.config(text="▼" if open_ else "▶")
+        if open_: self.body.pack(fill="x",padx=self._px,pady=(1,3),after=self.hdr)
+        else:     self.body.pack_forget()
     def _toggle(self,_=None):
         self._open=not self._open; settings.set(self._key,self._open)
         if self._open:
@@ -337,15 +372,23 @@ _reg(tl,"bg","bg"); _reg(tl,"fg","fg"); tl.pack(side="left",padx=4)
 def _fit_mini():
     """Mini mode: size the window to its content (no empty black area)."""
     if settings.get("mini_mode"):
+        root.minsize(320,1)      # the full-window minimum would leave empty space
         root.update_idletasks()
         h=root.winfo_reqheight()
         if root.winfo_height()!=h or root.winfo_width()!=320:
             root.geometry(f"320x{h}")
 
+def _fit_full():
+    """Full view: tall enough to be usable, never taller than the screen."""
+    root.update_idletasks()
+    w=max(400,root.winfo_reqwidth())
+    h=min(660,root.winfo_screenheight()-120)
+    root.geometry(f"{w}x{h}")
+
 def toggle_mini():
     mini=not settings.get("mini_mode"); settings.set("mini_mode",mini)
     if mini: full_outer.pack_forget(); mini_btn.config(text="⊞"); _fit_mini()
-    else:    full_outer.pack(fill="both",expand=True); root.geometry(""); mini_btn.config(text="⊟")
+    else:    root.minsize(320,200); full_outer.pack(fill="both",expand=True); _fit_full(); mini_btn.config(text="⊟")
     _refresh_mini()
 
 # ── frameless window (own drag area + close button instead of the WM title bar)
@@ -359,28 +402,40 @@ def _apply_frameless(on):
         if on: close_btn.pack(side="right",padx=2,before=mini_btn)
         else:  close_btn.pack_forget()
         root.attributes("-topmost",bool(settings.get("always_on_top")))
-        frame_btn.config(fg=T("accent") if on else T("fg3"))
     except Exception: pass
 
-def toggle_frameless():
-    v=not settings.get("frameless"); settings.set("frameless",v); _apply_frameless(v)
+def toggle_window():
+    """Hide the window (TaskLight keeps running; hotkeys still work) or show it."""
+    try:
+        if root.state()=="withdrawn":
+            root.deiconify(); root.lift()
+            root.attributes("-topmost",bool(settings.get("always_on_top")))
+            applog.log.info("window shown")
+        else:
+            root.withdraw(); applog.log.info("window hidden")
+    except Exception as ex:
+        applog.log.warning("show/hide failed: %s",ex)
+
+def hide_now():
+    """Hide only if there is a hotkey to bring the window back."""
+    if not settings.get("hk_show"):
+        messagebox.showinfo("TaskLight","Set a 'Show / hide window' key in Keybinds first, "
+                            "otherwise you could not get the window back.")
+        return
+    toggle_window()
 
 def toggle_aot():
     v=not settings.get("always_on_top"); settings.set("always_on_top",v)
     root.attributes("-topmost",v)
     aot_btn.config(fg=T("accent") if v else T("fg3"))
 
-def toggle_layout():
-    new="vertical" if settings.get("layout")=="horizontal" else "horizontal"
-    settings.set("layout",new); layout_btn.config(text="⊞" if new=="horizontal" else "☰")
+def set_layout(name):
+    settings.set("layout",name)
     _rebuild_human_layout()
 
 for text,cmd,attr_name in [
     ("⊟",toggle_mini,"mini_btn"),
-    ("☀" if settings.get("theme")=="dark" else "☾",toggle_theme,"theme_btn"),
-    ("⊞" if settings.get("layout")=="horizontal" else "☰",toggle_layout,"layout_btn"),
     ("📌",toggle_aot,"aot_btn"),
-    ("▭",toggle_frameless,"frame_btn"),
 ]:
     b=tk.Button(title_row,text=text,command=cmd,bg=T("bg"),fg=T("fg2"),
                 relief="flat",font=("Helvetica",11),cursor="hand2",
@@ -390,7 +445,6 @@ for text,cmd,attr_name in [
     globals()[attr_name]=b
 
 aot_btn.config(fg=T("accent") if settings.get("always_on_top") else T("fg3"))
-frame_btn.config(fg=T("accent") if settings.get("frameless") else T("fg3"))
 close_btn=tk.Button(title_row,text="✕",command=lambda:emergency_quit(),bg=T("bg"),fg=T("red"),
                     relief="flat",font=("Helvetica",11,"bold"),cursor="hand2",
                     activebackground=T("bg"),bd=0)
@@ -402,6 +456,13 @@ status_lbl=tk.Label(root,textvariable=status_var,font=("Helvetica",9),
                     bg=T("bg"),fg=T("fg2"),anchor="w")
 _reg(status_lbl,"bg","bg");_reg(status_lbl,"fg","fg2")
 status_lbl.pack(fill="x",padx=12,pady=(0,2))
+
+# version, at the right end of the status line (visible in mini mode too)
+_build="" if version.BUILD=="source" else f"  ·  {version.BUILD}"
+ver_lbl=tk.Label(status_lbl,text=f"v{version.APP_VERSION}{_build}",font=("Helvetica",7),
+                 bg=T("bg"),fg=T("fg3"),bd=0,pady=0)
+_reg(ver_lbl,"bg","bg"); _reg(ver_lbl,"fg","fg3")
+ver_lbl.place(relx=1.0,rely=0.5,anchor="e")
 
 # ── mini indicators row ───────────────────────────────────────────────────────
 mini_row=Wf(root); mini_row.pack(fill="x",padx=12,pady=(0,1))
@@ -443,6 +504,8 @@ def _refresh_mini():
     for lbl,text in items:
         lbl.config(text=text)
         lbl.pack(side="left",padx=(0,8))
+    # Tk doesn't shrink a frame when its last child is removed
+    if not items: mini_row.config(height=1)
 
     # system stats line
     if _ss.active and settings.get("sysmon_show_mini"):
@@ -456,6 +519,10 @@ def _refresh_mini():
         ))
     else:
         sys_mini_lbl.config(text="")
+    if sys_mini_lbl.cget("text"):
+        sys_mini_lbl.pack(fill="x",padx=12,pady=(0,3),after=mini_row)
+    else:
+        sys_mini_lbl.pack_forget()
     try: _fit_mini()
     except Exception: pass
 
@@ -463,9 +530,9 @@ Wsep(root)
 
 # ── main buttons ──────────────────────────────────────────────────────────────
 btn_row=Wf(root); btn_row.pack(fill="x",padx=10,pady=4)
-rb=Wb(btn_row,"⏺  Record",toggle_record,pady=6,padx=4)
-pb=Wb(btn_row,"▶  Play",  start_playback,pady=6,padx=4)
-sb=Wb(btn_row,"■  Stop",  stop_all,pady=6,padx=4)
+rb=Wb(btn_row,"⏺  Record",lambda:toggle_record(from_button=True),pady=6,padx=4)
+pb=Wb(btn_row,"▶  Play",  lambda:start_playback(from_button=True),pady=6,padx=4)
+sb=Wb(btn_row,"■  Stop",  lambda:stop_all(from_button=True),pady=6,padx=4)
 rb.config(fg=T("red"),activeforeground=T("red")); _reg(rb,"fg","red")
 pb.config(fg=T("blue"),activeforeground=T("blue")); _reg(pb,"fg","blue")
 for i,b in enumerate([rb,pb,sb]):
@@ -818,7 +885,7 @@ Wsep(_inner)
 # ══════════════════════════════════════════════════════════════════════════════
 #  CLICK DUPLICATOR
 # ══════════════════════════════════════════════════════════════════════════════
-sec_dup=Section(_inner,"Click Duplicator","sec_playback")
+sec_dup=Section(_inner,"Click Duplicator","sec_dup")
 db=sec_dup.body
 
 dup_enabled_var =tk.BooleanVar(value=settings.get("dup_enabled"))
@@ -888,7 +955,7 @@ Wsep(_inner)
 # ══════════════════════════════════════════════════════════════════════════════
 #  FPS MONITOR
 # ══════════════════════════════════════════════════════════════════════════════
-sec_fps=Section(_inner,"FPS Monitor  🎮","sec_presets")
+sec_fps=Section(_inner,"FPS Monitor  🎮","sec_fps")
 fb=sec_fps.body
 
 fps_show_mini_var  =tk.BooleanVar(value=settings.get("fps_show_mini"))
@@ -1525,7 +1592,7 @@ def _toggle_sysmon():
         for c,v in [(cpu_canvas,cpu_pct_var),(ram_canvas,ram_pct_var),
                     (gpu_canvas,gpu_pct_var),(dsk_canvas,dsk_pct_var)]:
             c.delete("all"); v.set("--")
-        extra_var.set(""); sys_mini_lbl.config(text="")
+        extra_var.set(""); _refresh_mini()
 
 sys_btn=tk.Button(sbr,text="Start Monitor",command=_toggle_sysmon,
                   bg=T("bg3"),fg=T("fg"),activebackground=T("bg4"),
@@ -1569,6 +1636,7 @@ _KB_DEFS=[
     ("hk_net_blocker","Packet blocker"),
     ("hk_dup_solo","Click duplicator solo"),
     ("hk_ghost","Ghost mode (click-through)"),
+    ("hk_show","Show / hide window"),
 ]
 _kb_vars={}
 _kb_buttons={}
@@ -1753,7 +1821,7 @@ Wsep(_inner)
 # ══════════════════════════════════════════════════════════════════════════════
 #  SESSION MANAGER (X11 / Wayland switcher)
 # ══════════════════════════════════════════════════════════════════════════════
-sec_sess=Section(_inner,"Session Manager  🖥","sec_keybinds")
+sec_sess=Section(_inner,"Session Manager  🖥","sec_session")
 sb3=sec_sess.body
 
 _sess_info = session_switch.get_switch_info()
@@ -1907,12 +1975,96 @@ def open_feedback():
     feedback_ui.open_feedback_window(root,cfg,T)
 
 Wsep(_inner)
-Wb(_inner,"Leave Feedback",open_feedback,bg="bg2",fg="fg",pady=5).pack(fill="x",pady=(0,4))
+# ── appearance ────────────────────────────────────────────────────────────────
+sec_ui=Section(_inner,"Appearance  🎨","sec_ui")
+ub=sec_ui.body
+design_var=tk.StringVar(value=settings.get("design") or "list")
+theme_var=tk.StringVar(value=settings.get("theme"))
+layout_var=tk.StringVar(value=settings.get("layout"))
+frameless_var=tk.BooleanVar(value=settings.get("frameless"))
+start_hidden_var=tk.BooleanVar(value=settings.get("start_hidden"))
+
+def _choice(label,var,options,cmd):
+    row=Wf(ub); row.pack(fill="x",pady=1)
+    Wl(row,label,width=12).pack(side="left")
+    for text,val in options:
+        Wrb(row,text,var,val,cmd=lambda:cmd(var.get()),bk="bg").pack(side="left",padx=(0,6))
+
+_choice("Design",design_var,[("List","list"),("Tabs","tabs")],lambda v:set_design(v))
+_choice("Theme",theme_var,[("Dark","dark"),("Light","light")],set_theme)
+_choice("Human mode",layout_var,[("Side by side","horizontal"),("Stacked","vertical")],set_layout)
+
+def _start_hidden_changed():
+    if start_hidden_var.get() and not settings.get("hk_show"):
+        start_hidden_var.set(False)
+        messagebox.showinfo("TaskLight","Set a 'Show / hide window' key in Keybinds first.")
+    settings.set("start_hidden",start_hidden_var.get())
+
+def _frameless_changed():
+    settings.set("frameless",frameless_var.get()); _apply_frameless(frameless_var.get())
+Wc(ub,"Hide the system title bar",frameless_var,cmd=_frameless_changed).pack(fill="x")
+Wc(ub,"Start hidden (hotkeys only)",start_hidden_var,cmd=_start_hidden_changed).pack(fill="x")
+Wb(ub,"Hide window now",hide_now,bg="bg2",fg="fg",pady=3).pack(anchor="w",pady=(2,2))
+Wl(ub,f"TaskLight v{version.APP_VERSION}  ·  {version.BUILD}",sz=8,ck="fg3").pack(fill="x",pady=(2,0))
+
+Wsep(_inner)
+foot=Wf(_inner); foot.pack(fill="x",pady=(0,4))
+Wb(foot,"Leave Feedback",open_feedback,bg="bg2",fg="fg",pady=5).pack(side="left",fill="x",expand=True,padx=(0,2))
+Wb(foot,"View log",lambda:log_ui.open_log_window(root,T),bg="bg2",fg="fg",pady=5).pack(side="left",fill="x",expand=True,padx=(2,0))
 
 # ── quit button ───────────────────────────────────────────────────────────────
 Wsep(_inner)
 Wb(_inner,f"Quit  [{settings.get('hk_quit').upper()}]",
    emergency_quit,bg="bg",fg="fg3",hover="bg2",pady=5).pack(fill="x")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  DESIGNS
+# ══════════════════════════════════════════════════════════════════════════════
+# "list": every section stacked and collapsible (the original look)
+# "tabs": a grid of buttons; only the chosen section is shown
+_list_layout=[(w,w.pack_info()) for w in _inner.pack_slaves()]
+
+tab_bar=Wf(_inner)
+tab_var=tk.StringVar(value=Section.all[0].title)
+def _show_tab():
+    _apply_design(); _canvas.yview_moveto(0)
+for _i,_s in enumerate(Section.all):
+    _b=tk.Radiobutton(tab_bar,text=_s.title,variable=tab_var,value=_s.title,
+                      command=_show_tab,indicatoron=False,font=("Helvetica",8),
+                      bg=T("bg2"),fg=T("fg"),selectcolor=T("bg4"),
+                      activebackground=T("bg3"),activeforeground=T("fg"),
+                      relief="flat",offrelief="flat",bd=0,pady=4,cursor="hand2")
+    for _p,_k in (("bg","bg2"),("fg","fg"),("selectcolor","bg4"),
+                  ("activebackground","bg3"),("activeforeground","fg")):
+        _reg(_b,_p,_k)
+    _b.grid(row=_i//3,column=_i%3,sticky="ew",padx=1,pady=1)
+for _c in range(3): tab_bar.columnconfigure(_c,weight=1,uniform="tab")
+
+def _apply_design():
+    tabs=settings.get("design")=="tabs"
+    for w in _inner.pack_slaves(): w.pack_forget()
+    boxes=[s.box for s in Section.all]
+    if tabs:
+        tab_bar.pack(fill="x",padx=8,pady=(2,4))
+        chosen=next(s for s in Section.all if s.title==tab_var.get())
+        chosen.box.pack(fill="x")
+        chosen.expand(True)
+        # keep only the footer from the list layout
+        first_footer=max(i for i,(w,_) in enumerate(_list_layout) if w in boxes)+1
+        rest=_list_layout[first_footer:]
+    else:
+        for s in Section.all: s.expand(bool(settings.get(s._key)))
+        rest=_list_layout
+    for w,info in rest:
+        info={k:v for k,v in info.items() if k!="in"}
+        w.pack(**info)
+
+def set_design(name):
+    settings.set("design",name)
+    if name=="tabs": tab_var.set("Appearance  🎨")   # stay where the choice was made
+    _apply_design(); _canvas.yview_moveto(0)
+
+_apply_design()
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  STARTUP
@@ -1933,9 +2085,15 @@ if _auto:
 _refresh_load_list()
 
 if settings.get("mini_mode"):
-    full_outer.pack_forget(); mini_btn.config(text="⊞"); _fit_mini()
+    full_outer.pack_forget(); mini_btn.config(text="⊞"); _refresh_mini()
+else:
+    _refresh_mini(); _fit_full()
 if settings.get("frameless"):
     root.after(200,lambda:_apply_frameless(True))
+if (settings.get("start_hidden") or "--hidden" in sys.argv) and settings.get("hk_show"):
+    root.after(400,toggle_window)    # hotkeys keep working; hk_show brings it back
+elif settings.get("start_hidden") or "--hidden" in sys.argv:
+    applog.log.warning("start hidden ignored: no 'Show / hide window' key is set")
 
 def _autosave():
     try: _push_settings()

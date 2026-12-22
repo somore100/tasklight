@@ -1,5 +1,43 @@
+# TaskLight · recorder.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 from pynput import mouse, keyboard
-import time, threading, select, state, settings, injector
+import logging, time, threading, select, state, settings, injector
+
+log = logging.getLogger("tasklight.recorder")
+
+def _plain_key(name):
+    """'ctrl_l' → 'ctrl'; a control character (Ctrl+O → '\\x0f') → its letter."""
+    name = str(name).lower()
+    if len(name) == 1 and 0 < ord(name) < 27: name = chr(ord(name) + 96)
+    for suffix in ("_l", "_r"):
+        if name.endswith(suffix): name = name[:-2]
+    return name
+
+def trim_stop_click(events, window=3.0):
+    """Recording was stopped by clicking a button in TaskLight: drop that click,
+    otherwise playback presses the button again."""
+    now = time.time()
+    for i in range(len(events) - 1, -1, -1):
+        e = events[i]
+        if now - e[-1] > window: return
+        if (e[0] == "click" and e[3] == "left" and e[4]) or \
+           (e[0] == "rclick" and e[1] == "left" and e[2]):
+            del events[i:]
+            return
+
+def trim_stop_hotkey(events, hotkey, window=2.0):
+    """Stopped with a key combo (e.g. ctrl+o): drop the combo's own key events
+    from the end so playback doesn't replay it."""
+    parts = {p.strip() for p in str(hotkey or "").lower().split("+") if p.strip()}
+    if not parts: return
+    now = time.time()
+    for i in range(len(events) - 1, -1, -1):
+        e = events[i]
+        if now - e[-1] > window: return
+        if e[0] in ("key", "key_down", "key_up") and e[1] and _plain_key(e[1]) in parts:
+            del events[i]
 
 def _is_hotkey(key_name):
     hks = [
@@ -184,7 +222,8 @@ def start_recording():
                                  on_delta=on_delta if delta_mode else None)
         try:
             ml.start()
-        except Exception:
+        except Exception as ex:
+            log.warning("evdev mouse listener failed, using pynput: %s", ex)
             ml = mouse.Listener(on_move=on_move, on_click=on_click)
             ml.start()
     else:
@@ -192,8 +231,14 @@ def start_recording():
         ml.start()
     kl = keyboard.Listener(on_press=on_key_press, on_release=on_key_release)
     kl.start()
+    log.info("recording started: mode=%s mouse_listener=%s start_pos=%s",
+             "deltas" if delta_mode else "positions", type(ml).__name__, state.start_pos)
     return ml, kl
 
 def stop_recording(ml, kl):
     state.is_recording = False
     ml.stop(); kl.stop()
+    counts = {}
+    for e in state.events:
+        counts[e[0]] = counts.get(e[0], 0) + 1
+    log.info("recording stopped: %d events %s", len(state.events), counts)

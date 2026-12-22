@@ -1,3 +1,7 @@
+# TaskLight · precise_aim/viewer.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """Tk viewer: movement path coloured by turn-confidence, plus a confidence timeline."""
 import tkinter as tk
 from tkinter import ttk

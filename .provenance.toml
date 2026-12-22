@@ -1,0 +1,13 @@
+# Source of truth for the ownership header that tools/provenance.py puts at the
+# top of each source file.   python3 tools/provenance.py --help
+project = "TaskLight"
+author  = "somore100"
+year    = "2026"
+repo    = "https://github.com/somore100/tasklight"
+# custom license, text in ./license (no SPDX id exists for it, hence LicenseRef)
+license = "LicenseRef-TaskLight-1.0"
+
+# path parts or globs that are never touched (third-party, generated, build output)
+exclude = ["venv", ".venv", "build", "dist", "__pycache__", ".git", ".github",
+           "CLAUDE-SECURITY-*", "node_modules", "site-packages", "presets",
+           "build_info.py"]   # written by the .spec files at build time

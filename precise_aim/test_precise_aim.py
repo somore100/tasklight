@@ -1,3 +1,7 @@
+# TaskLight · precise_aim/test_precise_aim.py
+# Original work by somore100 · https://github.com/somore100/tasklight
+# Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
+
 """Run: python -m unittest precise_aim.test_precise_aim"""
 import os, tempfile, unittest
 from . import analyzer, synth
