@@ -18,7 +18,13 @@ pick_python() {
         echo "$PYTHON"
         return
     fi
-    # prefer the newest python3.X on PATH (3.13 down to 3.10), fall back to plain python3
+    # the system python3 comes first: that is the one python3-devel / python3-dev
+    # ships headers for, and evdev has to compile against them
+    if command -v python3 >/dev/null 2>&1 &&
+       python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+        echo "python3"
+        return
+    fi
     for v in 13 12 11 10; do
         if command -v "python3.$v" >/dev/null 2>&1; then
             echo "python3.$v"
@@ -47,6 +53,19 @@ if [ "$PY_MINOR" -lt "$MIN_MINOR" ]; then
     echo "interpreter installed under a different name, re-run with e.g.:"
     echo "  PYTHON=python3.12 ./setup_venv.sh"
     echo
+fi
+
+# evdev is compiled during install, so fail early with a clear message
+if [ "$(uname -s)" = "Linux" ]; then
+    INCLUDE="$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')"
+    if [ ! -f "$INCLUDE/Python.h" ] || ! command -v gcc >/dev/null 2>&1; then
+        SUFFIX="3"
+        [ "$PY" = "python3" ] || SUFFIX="3.$PY_MINOR"
+        echo "error: gcc and the Python headers for $PY are needed to build evdev:" >&2
+        echo "  Fedora:        sudo dnf install gcc python$SUFFIX-devel" >&2
+        echo "  Debian/Ubuntu: sudo apt install gcc python$SUFFIX-dev" >&2
+        exit 1
+    fi
 fi
 
 if [ -d venv ]; then
