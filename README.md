@@ -66,18 +66,36 @@ Main goals right now:
 
 ## Installation
 
+You need Python 3.10 or newer, with Tkinter.
+
+On Fedora:
+```bash
+sudo dnf install git python3-tkinter python3-devel gcc
+```
+
+On Debian / Ubuntu / Pop!_OS:
+```bash
+sudo apt install git python3-tk python3-venv python3-dev gcc
+```
+
+### Linux
 ```bash
 git clone https://github.com/somore100/tasklight.git
 cd tasklight
+./setup_venv.sh
+source venv/bin/activate
+python3 main.py
 ```
 
-Install dependencies:
-```bash
+On Wayland, hotkeys and input injection need access to `/dev/input` and `/dev/uinput`. See "Linux permissions" in [BUILD_README.md](BUILD_README.md).
+
+### Windows
+```bat
+git clone https://github.com/somore100/tasklight.git
+cd tasklight
+python -m venv venv
+venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-Run:
-```bash
 python main.py
 ```
 

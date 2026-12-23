@@ -4,6 +4,12 @@
 # Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
 
 set -e
+if [ ! -x ./appimagetool-x86_64.AppImage ]; then
+    echo "appimagetool-x86_64.AppImage not found. Download it once (see BUILD_README.md, Option B):" >&2
+    echo "  wget https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage" >&2
+    echo "  chmod +x appimagetool-x86_64.AppImage" >&2
+    exit 1
+fi
 echo "━━━ PyInstaller ━━━"
 pyinstaller tasklight.spec --clean --noconfirm
 

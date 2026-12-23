@@ -12,6 +12,9 @@ AppDir/
 TaskLight-x86_64.AppImage
 TaskLight.exe
 
+# downloaded build tool (see BUILD_README.md)
+appimagetool*
+
 # local user data
 settings.json
 settings.json.corrupt
