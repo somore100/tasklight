@@ -25,6 +25,30 @@ DRAG_TICK_MS = 16      # a drag moves the pointer about 60 times a second
 SAME_SPOT_PX = 8       # released this close to the press: a click, not a drag
 CURVE_PX = 20          # a held path this far off the straight line was curved
 
+# keys held down during a click or drag
+MAX_KEYS = 6
+KEY_LEAD_MS = 30       # keys go down this long before the button, up this long after
+KEY_NAMES = frozenset(
+    list("abcdefghijklmnopqrstuvwxyz0123456789") + [f"f{n}" for n in range(1, 13)]
+    + "ctrl shift alt alt_gr cmd ctrl_l ctrl_r shift_l shift_r alt_l alt_r cmd_r "
+      "space enter tab esc backspace delete up down left right home end "
+      "page_up page_down caps_lock".split())
+_KEY_ALIASES = {"control": "ctrl", "win": "cmd", "super": "cmd", "meta": "cmd",
+                "return": "enter", "escape": "esc", "del": "delete", "altgr": "alt_gr",
+                "pgup": "page_up", "pgdn": "page_down", "spacebar": "space"}
+
+
+def parse_keys(text):
+    """(keys, unknown) from what the user wrote, such as "Ctrl + Shift" or "w a"."""
+    keys, unknown = [], []
+    for word in str(text).lower().replace("+", " ").replace(",", " ").split():
+        word = _KEY_ALIASES.get(word, word)
+        if word not in KEY_NAMES:
+            unknown.append(word)
+        elif word not in keys:
+            keys.append(word)
+    return keys[:MAX_KEYS], unknown
+
 # marker geometry, in pixels
 RADIUS = 20            # ring around a click, or where a drag starts
 END_RADIUS = 20        # ring where a drag ends
@@ -71,6 +95,7 @@ class Step:
     text: str = ""                     # type only
     enter: bool = False                # type only: press Enter afterwards
     terminal: bool = False             # type only: it goes into a terminal
+    keys: str = ""                     # click and drag: held meanwhile, "ctrl+shift"
 
 
 # ── steps → events ───────────────────────────────────────────────────────────
@@ -85,6 +110,10 @@ def compile_events(steps):
             t += s.wait_ms
             end = (s.x, s.y)
             continue
+        keys = parse_keys(s.keys)[0]
+        if keys:
+            events += [("key_down", k, t / 1000) for k in keys]
+            t += KEY_LEAD_MS
         move = "move"
         if s.kind == DRAG and not s.hold:       # no button: its own event kinds
             move = "glide"
@@ -104,6 +133,9 @@ def compile_events(steps):
             end = (s.x, s.y)
         if move == "move":
             events.append(("click", end[0], end[1], s.button, False, t / 1000))
+        if keys:
+            t += KEY_LEAD_MS
+            events += [("key_up", k, t / 1000) for k in reversed(keys)]
         t += s.wait_ms
     if end is not None:
         # a last event that does nothing: without it a loop would skip the final wait
@@ -137,16 +169,29 @@ def steps_from_events(events):
     released = 0.0       # time of the last release
     pointer = None       # last known position
     glide = None         # (step, start time) of a move without a button
+    down = []            # keys held right now
+    since = None         # when the first of them went down
+    used = False         # some step has them
+
+    def begin(t):
+        """A step starts: close the wait before it. Returns the keys it holds."""
+        nonlocal used
+        fresh = bool(down) and not used
+        if steps:
+            steps[-1].wait_ms = clamp_ms(round(((since if fresh else t) - released) * 1000))
+        used = used or bool(down)
+        return "+".join(down)
 
     def finish(x, y, t):
-        button, x0, y0, t0, path = held
+        button, x0, y0, t0, path, keys = held
         ms = clamp_ms(round((t - t0) * 1000))
         if math.hypot(x - x0, y - y0) > SAME_SPOT_PX:
             if any(_off_line(p, (x0, y0), (x, y)) > CURVE_PX for p in path):
                 note("curved drag paths")
-            steps.append(Step(DRAG, x0, y0, x, y, button, drag_ms=ms, wait_ms=0))
+            steps.append(Step(DRAG, x0, y0, x, y, button, drag_ms=ms, wait_ms=0, keys=keys))
         else:
-            steps.append(Step(CLICK, x0, y0, button=button, hold_ms=ms, wait_ms=0))
+            steps.append(Step(CLICK, x0, y0, button=button, hold_ms=ms, wait_ms=0,
+                              keys=keys))
 
     for n, event in enumerate(events):
         kind = event[0]
@@ -160,15 +205,34 @@ def steps_from_events(events):
                               terminal=bool(terminal),
                               text=text.removesuffix("\n")[:MAX_TEXT]))
             released = t
-        elif kind in ("key", "key_down", "key_up"):
+        elif kind in ("key_down", "key_up"):
+            name = str(event[1]).lower()
+            name = _KEY_ALIASES.get(name, name)
+            if name not in KEY_NAMES:
+                note("key presses")
+            elif kind == "key_down":
+                if name not in down:            # a held key repeats itself
+                    if not down:
+                        since, used = event[2], False
+                    elif used or held:
+                        note("key presses")
+                    down.append(name)
+            elif name in down:
+                if not used or held:            # pressed on its own, or let go mid-drag
+                    note("key presses")
+                down.remove(name)
+                if not down and used:           # a lone press leaves the wait alone
+                    released = event[2]
+            else:
+                note("key presses")
+        elif kind == "key":
             note("key presses")
         elif kind in ("rmove", "rclick"):
             note("game-style mouse movement")
         elif kind == "glide_from":
             x, y, t = int(event[1]), int(event[2]), event[3]
-            if steps:
-                steps[-1].wait_ms = clamp_ms(round((t - released) * 1000))
-            steps.append(Step(DRAG, x, y, x, y, drag_ms=0, wait_ms=0, hold=False))
+            keys = begin(t)
+            steps.append(Step(DRAG, x, y, x, y, drag_ms=0, wait_ms=0, hold=False, keys=keys))
             glide, released, pointer = (steps[-1], t), t, (x, y)
         elif kind == "glide" and glide:
             step, since = glide
@@ -193,9 +257,7 @@ def steps_from_events(events):
                 if held:
                     note("two buttons held at once")
                     continue
-                if steps:
-                    steps[-1].wait_ms = clamp_ms(round((t - released) * 1000))
-                held = (button, x, y, t, [])
+                held = (button, x, y, t, [], begin(t))
             elif held and button == held[0]:
                 finish(x, y, t)
                 held, released = None, t
@@ -204,6 +266,8 @@ def steps_from_events(events):
     if held:                                   # never released
         finish(held[1], held[2], held[3])
         held, released = None, held[3]
+    if down and not used:
+        note("key presses")
     if steps:
         steps[-1].wait_ms = clamp_ms(round((events[-1][-1] - released) * 1000))
     if len(steps) > MAX_STEPS:

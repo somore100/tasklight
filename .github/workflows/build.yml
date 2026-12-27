@@ -10,21 +10,30 @@ jobs:
   # ── Linux AppImage ────────────────────────────────────────────────────────
   build-linux:
     runs-on: ubuntu-latest
+    # A binary only runs where glibc is at least as new as the one it was built
+    # with, so build on an old one (22.04 = glibc 2.35), whatever the runner is.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      APPIMAGE_EXTRACT_AND_RUN: 1    # no FUSE inside a container
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: System deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-tk libxtst-dev libx11-dev \
-            libxkbcommon-x11-0 libfuse2 fuse wget \
-            python3-dev build-essential rpm
+          apt-get update
+          apt-get install -y python3-tk python3-venv python3-dev build-essential \
+            libxtst-dev libx11-dev libxkbcommon-x11-0 ca-certificates wget file rpm
+
+      - uses: actions/checkout@v4
 
       - name: Python deps
-        run: pip install -r requirements.txt
+        run: |
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install --upgrade pip
+          /opt/venv/bin/pip install -r requirements.txt
+          echo /opt/venv/bin >> "$GITHUB_PATH"
 
       - name: PyInstaller
         run: pyinstaller tasklight.spec --clean --noconfirm
@@ -173,7 +182,7 @@ jobs:
 
             | Platform | Download | Notes |
             |----------|----------|-------|
-            | Linux | `TaskLight-x86_64.AppImage` | Any x86_64 distro |
+            | Linux | `TaskLight-x86_64.AppImage` | x86_64, Ubuntu / Pop!_OS 22.04 or newer (glibc 2.35+) |
             | Debian/Ubuntu | `.deb` | `sudo apt install ./tasklight_*.deb` |
             | Fedora/RHEL | `.rpm` | `sudo dnf install ./tasklight-*.rpm` |
             | Linux (portable) | `.tar.gz` | Unpack and run |

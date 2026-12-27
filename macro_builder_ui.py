@@ -205,6 +205,8 @@ def _marker(canvas, x, y, scale, color, number, style="target"):
     canvas.create_text(x, y, text=str(number), fill="white", font=("Helvetica", max(6 if scale < 0.7 else 7, round(9 * scale)), "bold"))
 
 
+KEYS_HINT = "Such as shift, ctrl+shift or w+a. Empty for none."
+
 _banner = None
 
 
@@ -658,6 +660,13 @@ class Builder:
             s.text = self._text.get()[:mb.MAX_TEXT]
             s.enter = self._send_enter.get()
             s.terminal = self._terminal.get()
+        else:
+            keys, unknown = mb.parse_keys(self._keys.get())
+            s.keys = "+".join(keys)
+            if self._keys_note is not None and self._keys_note.winfo_exists():
+                self._keys_note.config(
+                    text=f"Not a key: {', '.join(unknown)}" if unknown else KEYS_HINT,
+                    fg=self._c("orange") if unknown else self._c("fg2"))
         # only what was typed is changed: showing a value in minutes rounds it
         typed, shown = (self._time.get(), self._wait.get()), self._shown
         if typed[0] != shown[0]:
@@ -687,6 +696,7 @@ class Builder:
             self._text.set(s.text)
             self._send_enter.set(s.enter)
             self._terminal.set(s.terminal)
+            self._keys.set(s.keys)
             self._time.set(_show_ms(s.drag_ms if s.kind == mb.DRAG else s.hold_ms, unit))
             self._wait.set(_show_ms(s.wait_ms, unit))
             self._shown = (self._time.get(), self._wait.get())
@@ -708,6 +718,9 @@ class Builder:
         self._send_enter = tk.BooleanVar(self.root)
         self._terminal = tk.BooleanVar(self.root)
         self._shown = ("", "")
+        self._keys = tk.StringVar(self.root)
+        self._keys_note = None
+        self._keys.trace_add("write", self._edited)
         self._time.trace_add("write", self._edited)
         self._wait.trace_add("write", self._edited)
         self._text.trace_add("write", self._edited)
@@ -1034,6 +1047,11 @@ class Builder:
             box.pack(side="left")
 
         if s.kind != mb.TYPE:
+            self._label(p, "Keys to hold meanwhile").pack(fill="x", pady=(6, 0))
+            self._entry(self._row(p, 1), self._keys, 20)
+            self._keys_note = self._label(p, KEYS_HINT, "fg2", 8, wraplength=260)
+            self._keys_note.pack(fill="x")
+
             r = self._row(p, (6, 2))
             self._label(r, "Mouse button").pack(side="left", padx=(0, 8))
             for text, value in (("Left", "left"), ("Right", "right")):

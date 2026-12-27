@@ -26,6 +26,9 @@ pkgver=${version//-/\~}          # 1.0.0-beta → 1.0.0~beta (sorts before 1.0.0
 arch=$(uname -m)
 case "$arch" in x86_64) debarch=amd64 ;; aarch64) debarch=arm64 ;; *) debarch=$arch ;; esac
 
+# the binary needs at least the glibc it was built with: say so in the deb
+glibc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
+
 bin=${TASKLIGHT_BIN:-}
 if [ -z "$bin" ]; then
     pyinstaller tasklight.spec --clean --noconfirm
@@ -64,6 +67,7 @@ for f in "${formats[@]}"; do
 Package: tasklight
 Version: $pkgver
 Architecture: $debarch
+Depends: libc6 (>= ${glibc})
 Maintainer: somore100 <support.somore100@gmail.com>
 Recommends: iproute2, pkexec | policykit-1
 Section: utils

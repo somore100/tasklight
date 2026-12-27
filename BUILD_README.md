@@ -183,6 +183,8 @@ The T button adds text written in advance, with an optional Enter: put a click
 before it so the right window has the focus. Plain words are typed; anything else
 is pasted, so any language and keyboard layout works (tick "terminal" for
 Ctrl+Shift+V). Pasting replaces the clipboard, and on Wayland needs wl-clipboard.
+A click or drag step can hold keys meanwhile ("Keys to hold": `shift`,
+`ctrl+shift`, `w+a`), up to six at once.
 Macro settings (the gear) has a circle style: target, crosshair (open cross on
 the exact spot, number beside it) or dot (just the number), in four sizes.
 F5 pauses and resumes a running macro (the toolbar shows a pause button too). A

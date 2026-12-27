@@ -179,10 +179,9 @@ def start_recording():
         use_evdev = True
         state.start_pos = None          # no cursor parking, nothing to return to
     elif use_evdev:
-        # Wayland can't report the cursor position: park it in the top-left
-        # corner so the tracked position starts exact.
-        injector.park_cursor()
-        state.start_pos = (0, 0)
+        # Wayland can't report the cursor position: put it somewhere known
+        # so the tracked position starts exact.
+        state.start_pos = injector.park_cursor()
     else:
         try:
             import pyautogui

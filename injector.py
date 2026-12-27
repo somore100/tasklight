@@ -15,6 +15,7 @@ Keyboard: evdev/uinput if available (game raw input), pyautogui fallback
 The uinput mouse backends need write access to /dev/uinput. Wayland gives
 no way to read the cursor position, so they track it internally.
 """
+import sys
 import time, platform, os, shutil, subprocess
 import pyautogui
 import settings
@@ -260,37 +261,46 @@ def _rel_by(dx, dy):
         _uinput_rel.syn()
         if n > 1: time.sleep(0.001)
 
+# Never the top-left corner: on GNOME and KDE that is a hot corner, and putting
+# the pointer there opens the workspace overview.
+
+def _slam_bottom_right(dev):
+    from evdev import ecodes as e
+    for _ in range(max(screen_size()) // 400 + 3):
+        dev.write(e.EV_REL, e.REL_X, 400)
+        dev.write(e.EV_REL, e.REL_Y, 400)
+        dev.syn()
+        time.sleep(0.002)
+
 def recalibrate():
-    """Relative backend: slam the cursor into the top-left corner so the
+    """Relative backend: slam the cursor into the bottom-right corner so the
     tracked position is exact again."""
     global _pos, _calibrated
     if MOUSE_BACKEND != "relative" or not _uinput_rel: return
-    from evdev import ecodes as e
-    for _ in range(max(screen_size()) // 400 + 3):
-        _uinput_rel.write(e.EV_REL, e.REL_X, -400)
-        _uinput_rel.write(e.EV_REL, e.REL_Y, -400)
-        _uinput_rel.syn()
-        time.sleep(0.002)
-    _pos, _calibrated = (0, 0), True
+    _slam_bottom_right(_uinput_rel)
+    w, h = screen_size()
+    _pos, _calibrated = (w - 1, h - 1), True
 
 def park_cursor():
-    """Put the cursor in the top-left corner (used before Wayland recording).
-    Uses the relative device if active, else a throwaway one."""
-    global _pos, _calibrated
+    """Put the cursor somewhere known (used before Wayland recording) and return
+    where: the screen centre, or the bottom-right corner without absolute moves."""
+    w, h = screen_size()
+    if MOUSE_BACKEND == "absolute" and _uinput_abs:
+        move(w // 2, h // 2)
+        return w // 2, h // 2
     if MOUSE_BACKEND == "relative" and _uinput_rel:
-        recalibrate(); return
-    try:
-        from evdev import UInput, ecodes as e
-        dev = UInput({e.EV_KEY: [e.BTN_LEFT], e.EV_REL: [e.REL_X, e.REL_Y]},
-                     name="tasklight-park", version=0x3)
-        time.sleep(0.15)
-        for _ in range(max(screen_size()) // 400 + 3):
-            dev.write(e.EV_REL, e.REL_X, -400); dev.write(e.EV_REL, e.REL_Y, -400)
-            dev.syn(); time.sleep(0.002)
-        dev.close()
-        if MOUSE_BACKEND == "absolute": _pos = (0, 0)
-    except Exception:
-        pass
+        recalibrate()
+    else:
+        try:
+            from evdev import UInput, ecodes as e
+            dev = UInput({e.EV_KEY: [e.BTN_LEFT], e.EV_REL: [e.REL_X, e.REL_Y]},
+                         name="tasklight-park", version=0x3)
+            time.sleep(0.15)
+            _slam_bottom_right(dev)
+            dev.close()
+        except Exception as ex:
+            _warn_once("park", ex)
+    return w - 1, h - 1
 
 def move(x, y):
     global _pos
@@ -353,6 +363,14 @@ def click(x, y, button="left", hold_s=0.05):
 
 # ── keyboard ──────────────────────────────────────────────────────────────────
 
+def _pa_name(name):
+    """pynput's key names, as pyautogui spells them (Windows, macOS, X11)."""
+    meta = "command" if sys.platform == "darwin" else "win"
+    return {"cmd": meta, "cmd_r": meta, "alt_gr": "altright", "page_up": "pageup",
+            "page_down": "pagedown", "caps_lock": "capslock", "ctrl_l": "ctrlleft",
+            "ctrl_r": "ctrlright", "shift_l": "shiftleft", "shift_r": "shiftright",
+            "alt_l": "altleft", "alt_r": "altright"}.get(str(name), str(name))
+
 def key_down(name):
     if KB_BACKEND == "evdev" and _uinput_keyboard:
         try:
@@ -363,8 +381,8 @@ def key_down(name):
                 _uinput_keyboard.syn()
                 return
         except: pass
-    _held_keys.add(str(name))
-    try: pyautogui.keyDown(str(name))
+    _held_keys.add(_pa_name(name))
+    try: pyautogui.keyDown(_pa_name(name))
     except: pass
 
 def key_up(name):
@@ -377,8 +395,8 @@ def key_up(name):
                 _uinput_keyboard.syn()
                 return
         except: pass
-    _held_keys.discard(str(name))
-    try: pyautogui.keyUp(str(name))
+    _held_keys.discard(_pa_name(name))
+    try: pyautogui.keyUp(_pa_name(name))
     except: pass
 
 def key_press(name, hold_s=0.05):

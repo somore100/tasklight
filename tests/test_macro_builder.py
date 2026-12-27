@@ -208,6 +208,36 @@ class Geometry(unittest.TestCase):
             injector.type_text("abc", stopped=lambda: True)
             self.assertEqual(pressed, [])
 
+    def test_held_keys_wrap_the_click_and_come_back(self):
+        self.assertEqual(mb.parse_keys("Control + SHIFT, w w nope"),
+                         (["ctrl", "shift", "w"], ["nope"]))
+        steps = [Step(CLICK, 10, 10, keys="ctrl+shift", wait_ms=100),
+                 Step(DRAG, 10, 10, 300, 40, drag_ms=100, wait_ms=200, keys="w+a"),
+                 Step(DRAG, 300, 40, 50, 60, drag_ms=100, wait_ms=0, hold=False, keys="alt"),
+                 Step(CLICK, 50, 60, wait_ms=250)]
+        events = mb.compile_events(steps)
+        self.assertEqual([e[:2] for e in events[:3]],
+                         [("key_down", "ctrl"), ("key_down", "shift"), ("click", 10)])
+        self.assertEqual(mb.steps_from_events(events), (steps, []))
+        lone = [("key_down", "a", 0.0), ("key_up", "a", 0.1), ("click", 1, 1, "left", True, 0.2),
+                ("click", 1, 1, "left", False, 0.3)]
+        self.assertEqual(mb.steps_from_events(lone)[1], ["key presses"])
+
+    def test_the_pointer_is_never_sent_to_the_hot_corner(self):
+        try:
+            import injector, player, state
+        except ImportError:
+            self.skipTest("pyautogui is not installed here")
+        moved = []
+        with mock.patch.object(injector, "MOUSE_BACKEND", "absolute"), \
+                mock.patch.object(injector, "_uinput_abs", True), \
+                mock.patch.object(injector, "screen_size", lambda: (1920, 1080)), \
+                mock.patch.object(injector, "move", lambda x, y: moved.append((x, y))):
+            self.assertEqual(injector.park_cursor(), (960, 540))
+            with mock.patch.object(state, "start_pos", (0, 0)):
+                player._return_to_start()
+        self.assertEqual(moved, [(960, 540), (3, 3)])
+
     def test_a_pause_holds_the_wait_and_stop_ends_it(self):
         import threading
         try:

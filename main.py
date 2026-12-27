@@ -2129,7 +2129,7 @@ mouse_status.config(text=_mouse_status_text(),
                     fg=T("orange") if injector.MOUSE_NOTE else T("fg3"))
 mouse_status.pack(fill="x",pady=(2,0))
 Wl(sb3,"Absolute: exact positions (screen size autodetected, override via screen_w/screen_h in settings.json). "
-       "Relative: tracks position from the top-left corner; tune rel_scale if it lands short/long.",
+       "Relative: tracks position from the bottom-right corner; tune rel_scale if it lands short/long.",
    sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
 Wb(sb3,"Recalibrate relative mouse",injector.recalibrate,pady=3).pack(anchor="w",pady=(0,4))
 

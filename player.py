@@ -30,6 +30,8 @@ def _return_to_start():
     if state.start_pos:
         try:
             sx, sy = state.start_pos
+            # older recordings start in the top-left hot corner: stop just short
+            if sx < 3 and sy < 3: sx = sy = 3
             injector.move(sx, sy)
             time.sleep(0.05)
         except: pass
@@ -70,6 +72,7 @@ def _play(speed=1.0, loop=1):
              len(events), speed, loop or "infinite", injector.get_backend(), state.start_pos)
     failed = set()
     held = {}   # button -> (press time, jitter x, jitter y) while it is down
+    keys_down = set()
 
     def _duplicate(x, y, btn, i):
         if not do_dup or state.stop_flag or state.quit_flag: return
@@ -97,8 +100,8 @@ def _play(speed=1.0, loop=1):
 
             delay = (event[-1] - base_time) / speed
             base_time = event[-1]
-            # never pause with a button held down: the mouse would be stuck
-            _sleep(delay, pausable=not held)
+            # never pause with something held down: it would stay stuck
+            _sleep(delay, pausable=not (held or keys_down))
 
             if state.stop_flag or state.quit_flag: break
 
@@ -167,10 +170,12 @@ def _play(speed=1.0, loop=1):
                 elif kind == "key_down":
                     _, key, _ = event
                     injector.key_down(key)
+                    keys_down.add(key)
 
                 elif kind == "key_up":
                     _, key, _ = event
                     injector.key_up(key)
+                    keys_down.discard(key)
 
             except Exception as ex:
                 if kind not in failed:   # log once per kind, not per event
