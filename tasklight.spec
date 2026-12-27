@@ -21,7 +21,7 @@ a = Analysis(
         'pynput.mouse._xorg',
         'pynput._util.xorg',
         'pynput._util.xorg_keysyms',
-        'Xlib', 'Xlib.display', 'Xlib.protocol',
+        'Xlib', 'Xlib.display', 'Xlib.protocol', 'Xlib.ext.shape', 'Xlib.ext.randr',
         'Xlib.ext', 'Xlib.keysymdef',
         'pyautogui', 'tkinter', 'tkinter.ttk',
         'tkinter.filedialog', 'tkinter.messagebox',

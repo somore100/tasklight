@@ -5,8 +5,12 @@
 """TaskLight V5 — main.py"""
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import threading, os, sys, time
+import atexit, threading, os, sys, time
 import version, feedback, feedback_ui, applog, log_ui
+import mouse_accel, mouse_accel_input
+import crosshair, crosshair_overlay
+import macro_builder_ui
+from tkinter import colorchooser
 import settings, state, config, recorder, player, humanizer, presets, network, fps, duplicator, sysmon, injector, session_switch, hotkeys
 from network import net_state as _ns
 from sysmon import sys_state as _ss
@@ -85,6 +89,9 @@ def _matches(hk,key,loose=False):
 def emergency_quit():
     state.quit_flag=state.stop_flag=True
     state.is_recording=state.is_playing=False
+    mouse_accel_input.engine.stop()   # give the mouse back first
+    try: _xhair.hide()
+    except NameError: pass
     humanizer.stop_jitter_solo(); humanizer.stop_clicker_solo()
     duplicator.stop_solo(); fps.stop_monitor(); sysmon.stop()
     injector.close()
@@ -127,6 +134,20 @@ def _stop_playback():
     return True
 
 _play_thread=None
+_builder=None      # the on-screen macro builder, created with the Playback settings
+
+def _activity():
+    if state.is_recording: return "recording"
+    if _play_thread and _play_thread.is_alive(): return "playing"
+    return None
+
+def open_builder():
+    if state.is_recording: _finish_recording(True,"hk_record")
+    if not _stop_playback(): return
+    reason=_builder.open()
+    if reason:
+        messagebox.showerror("TaskLight",f"The on-screen builder is unavailable:\n{reason}")
+
 def start_playback(from_button=False):
     global _play_thread
     if state.is_recording: _finish_recording(from_button,"hk_play")
@@ -137,8 +158,10 @@ def start_playback(from_button=False):
         if _play_thread.is_alive(): return
     state.stop_flag=False                       # a previous Stop must not block this run
     _push_settings(); set_status("playing")
+    delay=_builder.before_play() if _builder else 0   # its markers must not catch the clicks
     def _run():
         try:
+            if delay: time.sleep(delay)
             speed=_sf(speed_var.get(),1.0)
             loops=0 if infinite_var.get() else _si(loop_var.get(),1)
             player.play(speed=speed,loop=loops)
@@ -225,6 +248,7 @@ def _on_press(key):
         "hk_dup_solo":lambda:(_dup_hk()),
         "hk_ghost":lambda:(_ghost_hk()),
         "hk_show":lambda:(toggle_window()),
+        "hk_crosshair":lambda:(toggle_crosshair()),
     }
     for hk,fn in acts.items():
         if _matches(settings.get(hk),key,loose=hk in ("hk_stop","hk_quit")):
@@ -535,7 +559,8 @@ pb=Wb(btn_row,"▶  Play",  lambda:start_playback(from_button=True),pady=6,padx=
 sb=Wb(btn_row,"■  Stop",  lambda:stop_all(from_button=True),pady=6,padx=4)
 rb.config(fg=T("red"),activeforeground=T("red")); _reg(rb,"fg","red")
 pb.config(fg=T("blue"),activeforeground=T("blue")); _reg(pb,"fg","blue")
-for i,b in enumerate([rb,pb,sb]):
+bb=Wb(btn_row,"✚  Build",open_builder,pady=6,padx=4)
+for i,b in enumerate([rb,pb,sb,bb]):
     b.grid(row=0,column=i,sticky="ew",padx=2); btn_row.columnconfigure(i,weight=1)
 Wsep(root)
 
@@ -577,6 +602,18 @@ Wc(r1,"Infinite loop",infinite_var).pack(side="left")
 failsafe_var=tk.BooleanVar(value=settings.get("failsafe"))
 Wc(r1,"Failsafe (corner stop)",failsafe_var).pack(side="left",padx=(14,0))
 Wsep(_inner)
+
+# ── on-screen macro builder ───────────────────────────────────────────────────
+builder_hide_var=tk.BooleanVar(value=settings.get("builder_hide_running"))
+builder_hide_var.trace_add("write",
+    lambda *_: settings.set("builder_hide_running",builder_hide_var.get()))
+def _builder_set(events,start_pos):
+    state.events=events; state.start_pos=start_pos
+    set_status("idle",f"({len(events)} events)")
+_builder=macro_builder_ui.Builder(root,T,lambda:(state.events,state.start_pos),_builder_set,
+    _activity,run=lambda:start_playback(from_button=True),
+    stop_key=lambda:settings.get("hk_stop"),speed_var=speed_var,loop_var=loop_var,
+    infinite_var=infinite_var,hide_var=builder_hide_var)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  HUMAN MODE
@@ -761,6 +798,138 @@ Wsep(_inner)
 # ══════════════════════════════════════════════════════════════════════════════
 #  PRESETS
 # ══════════════════════════════════════════════════════════════════════════════
+# ── mouse acceleration ────────────────────────────────────────────────────────
+sec_accel=Section(_inner,"Mouse Acceleration  🖱","sec_accel")
+ab=sec_accel.body
+_accel=mouse_accel_input.engine
+accel_on_var=tk.BooleanVar(value=settings.get("accel_enabled"))
+accel_curve_var=tk.StringVar(value=settings.get("accel_curve"))
+_accel_vars={}
+
+def _accel_apply(*_):
+    for key,var in _accel_vars.items(): settings.set(key,var.get().strip())
+    settings.set("accel_curve",accel_curve_var.get())
+    _accel.config=mouse_accel.AccelConfig.from_settings(settings.get)
+
+def _accel_toggle():
+    on=accel_on_var.get()
+    settings.set("accel_enabled",on)
+    if on: _accel.start()
+    else:  _accel.stop()
+
+Wc(ab,"Speed up the pointer when you move fast",accel_on_var,cmd=_accel_toggle,sz=10).pack(fill="x")
+accel_status=Wl(ab,"",sz=8,ck="fg3",wraplength=270,justify="left"); accel_status.pack(fill="x",pady=(0,4))
+for _label,_key in [("Base sensitivity","accel_sensitivity"),("Strength","accel_strength"),
+                    ("Max multiplier","accel_max"),("Speed threshold","accel_threshold"),
+                    ("Smoothing (ms)","accel_smoothing")]:
+    _row=Wf(ab); _row.pack(fill="x",pady=1)
+    Wl(_row,_label,width=16).pack(side="left")
+    _accel_vars[_key]=tk.StringVar(value=settings.get(_key))
+    We(_row,_accel_vars[_key],7).pack(side="left")
+    _accel_vars[_key].trace_add("write",_accel_apply)
+_row=Wf(ab); _row.pack(fill="x",pady=1)
+Wl(_row,"Curve",width=16).pack(side="left")
+for _label,_val in [("Smooth","smooth"),("Linear","linear"),("Power","power")]:
+    Wrb(_row,_label,accel_curve_var,_val,cmd=_accel_apply,bk="bg").pack(side="left",padx=(0,4))
+
+def _accel_reset():
+    for key,var in _accel_vars.items(): var.set(settings.DEFAULTS[key])
+    accel_curve_var.set(settings.DEFAULTS["accel_curve"]); _accel_apply()
+Wb(ab,"Reset defaults",_accel_reset,pady=3).pack(anchor="w",pady=(2,2))
+Wl(ab,"Affects your real mouse everywhere, not macro playback. Linux only; touchpads are not changed. "
+      "Your desktop's own acceleration is added on top: set its mouse acceleration off (flat) "
+      "for this curve alone. Speed is in mouse counts per second. Online games' anti-cheat "
+      "may treat a virtual mouse as cheating.",
+   sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
+_accel_apply()
+
+def _accel_poll():
+    accel_status.config(text=_accel.status())
+    root.after(1000,_accel_poll)
+
+# ── crosshair overlay ─────────────────────────────────────────────────────────
+sec_xh=Section(_inner,"Crosshair  ✛","sec_crosshair")
+xb=sec_xh.body
+_xhair=crosshair_overlay.Overlay(root)
+xh_on_var=tk.BooleanVar(value=settings.get("crosshair_enabled"))
+xh_style_var=tk.StringVar(value=settings.get("crosshair_style"))
+_xh_vars={}
+
+def _xh_config(): return crosshair.CrosshairConfig.from_settings(settings.get)
+
+def _xh_status(): xh_status.config(text=_xhair.status())
+
+def _xh_preview():
+    cfg=_xh_config(); outline,fill=crosshair.shapes(cfg)
+    xh_preview.delete("all")
+    for color,rects in ((crosshair.OUTLINE_COLOR,outline),(cfg.color,fill)):
+        for x,y,w,h in rects:   # drawn at twice the size
+            xh_preview.create_rectangle(70+2*x,45+2*y,70+2*(x+w),45+2*(y+h),fill=color,width=0)
+
+def _xh_apply(*_):
+    for key,var in _xh_vars.items(): settings.set(key,var.get().strip())
+    settings.set("crosshair_style",xh_style_var.get())
+    _xh_preview()
+    if xh_on_var.get(): _xhair.show(_xh_config())
+    _xh_status()
+
+def _xh_toggle():
+    on=xh_on_var.get()
+    settings.set("crosshair_enabled",on)
+    if on: _xhair.show(_xh_config())
+    else:  _xhair.hide()
+    _xh_status()
+
+def toggle_crosshair():
+    xh_on_var.set(not xh_on_var.get()); _xh_toggle()
+
+_xh_hk=(settings.get("hk_crosshair") or "no key").upper()
+Wc(xb,f"Show crosshair [{_xh_hk}]",xh_on_var,cmd=_xh_toggle,sz=10).pack(fill="x")
+xh_status=Wl(xb,"",sz=8,ck="fg3",wraplength=270,justify="left"); xh_status.pack(fill="x",pady=(0,4))
+xh_preview=tk.Canvas(xb,width=140,height=90,bg="#303030",highlightthickness=0)
+xh_preview.pack(anchor="w")
+Wl(xb,"Preview, twice the real size",sz=8,ck="fg3").pack(fill="x",pady=(0,4))
+
+_row=Wf(xb); _row.pack(fill="x",pady=1)
+Wl(_row,"Style",width=16).pack(side="left")
+for _label,_val in [("Cross","cross"),("Circle","circle"),("Dot","dot")]:
+    Wrb(_row,_label,xh_style_var,_val,cmd=_xh_apply,bk="bg").pack(side="left",padx=(0,4))
+
+_row=Wf(xb); _row.pack(fill="x",pady=1)
+Wl(_row,"Colour",width=16).pack(side="left")
+for _c in ("#00ff00","#ff3030","#00ffff","#ffff00","#ffffff","#ff00ff"):
+    tk.Button(_row,bg=_c,activebackground=_c,width=1,relief="flat",bd=0,cursor="hand2",
+              command=lambda c=_c:_xh_vars["crosshair_color"].set(c)).pack(side="left",padx=1)
+def _xh_pick():
+    color=colorchooser.askcolor(color=_xh_config().color,title="Crosshair colour")[1]
+    if color: _xh_vars["crosshair_color"].set(color)
+
+for _label,_key in [("Colour code","crosshair_color"),("Size","crosshair_size"),
+                    ("Thickness","crosshair_thickness"),("Centre gap","crosshair_gap"),
+                    ("Centre dot","crosshair_dot"),("Outline","crosshair_outline"),
+                    ("Move right (px)","crosshair_offset_x"),("Move down (px)","crosshair_offset_y")]:
+    _row=Wf(xb); _row.pack(fill="x",pady=1)
+    Wl(_row,_label,width=16).pack(side="left")
+    _xh_vars[_key]=tk.StringVar(value=settings.get(_key))
+    We(_row,_xh_vars[_key],8).pack(side="left")
+    if _key=="crosshair_color":
+        Wb(_row,"Pick…",_xh_pick,pady=1,sz=8).pack(side="left",padx=(4,0))
+    _xh_vars[_key].trace_add("write",_xh_apply)
+
+def _xh_reset():
+    for key,var in _xh_vars.items(): var.set(settings.DEFAULTS[key])
+    xh_style_var.set(settings.DEFAULTS["crosshair_style"]); _xh_apply()
+Wb(xb,"Reset defaults",_xh_reset,pady=3).pack(anchor="w",pady=(2,2))
+Wl(xb,"Clicks pass through it. In a windowed game, use the move boxes to line it up with the "
+      "game's centre. A native Wayland app in fullscreen may cover it. Check your game's rules "
+      "before using an overlay online.",
+   sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
+_xh_preview(); _xh_status()
+
+def _xh_tick():
+    _xhair.tick(); _xh_status()
+    root.after(1000,_xh_tick)
+
 sec_ps=Section(_inner,"Presets  💾","sec_presets")
 pb2=sec_ps.body
 pm_var=tk.StringVar(value=settings.get("preset_mode"))
@@ -1637,6 +1806,7 @@ _KB_DEFS=[
     ("hk_dup_solo","Click duplicator solo"),
     ("hk_ghost","Ghost mode (click-through)"),
     ("hk_show","Show / hide window"),
+    ("hk_crosshair","Show / hide crosshair"),
 ]
 _kb_vars={}
 _kb_buttons={}
@@ -1782,7 +1952,7 @@ def _apply_kb():
         val=v.get().strip().lower()
         # strip the warning suffix if present
         val=val.split("  ")[0]
-        if val: settings.set(k,val)
+        if val or config.DEFAULTS.get(k)=="": settings.set(k,val)
     # update button labels to clean display
     for k,btn in _kb_buttons.items():
         btn.config(text=settings.get(k) or "...",fg=T("fg2"))
@@ -2094,6 +2264,14 @@ if (settings.get("start_hidden") or "--hidden" in sys.argv) and settings.get("hk
     root.after(400,toggle_window)    # hotkeys keep working; hk_show brings it back
 elif settings.get("start_hidden") or "--hidden" in sys.argv:
     applog.log.warning("start hidden ignored: no 'Show / hide window' key is set")
+
+# last, so a failure above never leaves the mouse grabbed without a window
+atexit.register(mouse_accel_input.engine.stop)
+if settings.get("accel_enabled") and "--no-accel" not in sys.argv:
+    mouse_accel_input.engine.start()
+_accel_poll()
+if xh_on_var.get(): _xhair.show(_xh_config())
+_xh_tick()
 
 def _autosave():
     try: _push_settings()

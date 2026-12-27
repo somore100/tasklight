@@ -21,10 +21,13 @@ Record keyboard and mouse actions, replay them, and automate repetitive tasks â€
 - Record keyboard and mouse actions
 - Replay recorded actions
 - Save and reuse macros
+- Build macros on screen: place click and drag markers instead of recording (Linux, Windows)
 
 **Automation Tools**
 - Auto clicker
 - Click duplication
+- Adaptive mouse acceleration (Linux)
+- Customizable crosshair overlay (Linux, Windows)
 - Custom keybinds
 - Movement modification tools:
   - Smoothing

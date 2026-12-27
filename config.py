@@ -14,6 +14,7 @@ DEFAULTS = {
     "hk_dup_solo":      "f4",
     "hk_ghost":         "",
     "hk_show":          "ctrl+shift+t",   # show / hide the window
+    "hk_crosshair":     "",               # show / hide the crosshair
     "start_hidden":     False,
 
     # playback
@@ -92,7 +93,33 @@ DEFAULTS = {
     "screen_h":       0,
     "rel_scale":      "1.0",    # relative mode: tune if the cursor lands short/long
 
+    # adaptive mouse acceleration, live mouse only (see mouse_accel.py)
+    "accel_enabled":     False,
+    "accel_sensitivity": "1.0",
+    "accel_strength":    "1.0",
+    "accel_max":         "2.0",
+    "accel_curve":       "smooth",   # "smooth" | "linear" | "power"
+    "accel_threshold":   "400",      # mouse counts per second
+    "accel_smoothing":   "20",       # ms, speed estimate only
+
+    # crosshair overlay (see crosshair.py)
+    "crosshair_enabled":   False,
+    "crosshair_style":     "cross",     # "cross" | "circle" | "dot"
+    "crosshair_color":     "#00ff00",
+    "crosshair_size":      "6",
+    "crosshair_thickness": "2",
+    "crosshair_gap":       "3",
+    "crosshair_dot":       "0",         # centre dot, 0 = none
+    "crosshair_outline":   "1",
+    "crosshair_offset_x":  "0",
+    "crosshair_offset_y":  "0",
+
+    # on-screen macro builder: hide its markers while a macro plays
+    "builder_hide_running": False,
+
     # section collapse
+    "sec_accel":      False,
+    "sec_crosshair":  False,
     "sec_playback":   True,
     "sec_human":      True,
     "sec_presets":    True,

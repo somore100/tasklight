@@ -75,7 +75,10 @@ class _EvdevMouseListener:
                 absl = [c for c, _ in caps.get(e.EV_ABS, [])]
                 pointer = e.BTN_LEFT in keys and (
                     e.REL_X in rel or (e.ABS_X in absl and e.ABS_Y in absl))
-                if pointer and not dev.name.startswith("tasklight-"):
+                # the acceleration mouse stands in for a grabbed real one
+                own = (dev.name.startswith("tasklight-")
+                       and not dev.name.startswith("tasklight-accel-"))
+                if pointer and not own:
                     out.append(dev)
                 else:
                     dev.close()

@@ -129,6 +129,80 @@ copyright notice are skipped, never overwritten.
 
 ---
 
+## Adaptive mouse acceleration (Linux)
+
+"Mouse Acceleration" in the app makes the pointer travel further the faster you
+move the mouse. Slow movement stays at the base sensitivity.
+
+`multiplier = sensitivity × (1 + (max − 1) × f(t))`, where
+`t = (speed − threshold) × strength / 4000`, limited to 0–1, and `f` is the
+curve: smooth `3t² − 2t³`, linear `t`, power `t²`. Speed is in mouse counts per
+second, so the same physical motion reads faster on a higher-DPI mouse.
+
+How it works: the real mouse is grabbed (evdev) and replaced by a virtual one
+(`tasklight-accel-N`). It needs the same `/dev/input` and `/dev/uinput` access
+as below. The grab ends when TaskLight exits or crashes. If the pointer ever
+misbehaves, press your Quit hotkey, or start with `--no-accel`.
+
+Limits:
+- Live mouse only. Macro playback is not accelerated a second time.
+- Recordings made while it is on contain the accelerated movement.
+- Not touchpads, tablets, trackpoints, or devices that are also keyboards.
+- Windows and macOS are not supported.
+- Your desktop applies its own acceleration on top. On GNOME, turn it off with
+  `gsettings set org.gnome.desktop.peripherals.mouse accel-profile flat`
+  (undo: `gsettings reset org.gnome.desktop.peripherals.mouse accel-profile`).
+- Per-device desktop settings for your mouse do not carry over to the virtual one.
+- Cannot run together with another tool that grabs the mouse (input-remapper,
+  `precise_aim live`).
+- Online games: anti-cheat may treat a virtual mouse that changes movement as
+  cheating, with the account at risk. Check the game's rules first.
+
+---
+
+## On-screen macro builder
+
+"✚ Build" minimises TaskLight and shows a small panel. "+ Click" and "+ Drag"
+add numbered markers; drag them onto your targets. Click a marker to set its
+mouse button, hold or drag time, and the wait after it.
+
+The markers are the current macro: Play, the hotkeys, speed, loops and the
+preset buttons all work on them. Saving a preset and opening it again brings
+the same markers back. Opening the builder on a recording shows its clicks and
+drags; editing one then drops key presses and pointer movement, and Cancel
+brings the recording back.
+
+While a macro runs, the markers let clicks through (or hide, if you tick the
+box) and the panel hides. The macro takes over your mouse, so stop it with the
+Stop hotkey.
+
+- Linux: X11 windows, through XWayland on a Wayland desktop. A native Wayland
+  app in fullscreen may cover them.
+- Windows: not yet tried on Windows.
+- macOS: not supported.
+- For games that lock the mouse to turn the camera, record instead.
+- Dragging a marker gets less smooth with many drag arrows on screen.
+- Some games forbid macros. Check their rules.
+
+---
+
+## Crosshair overlay
+
+"Crosshair" in the app draws a crosshair in the middle of the primary monitor:
+cross, circle or dot, with colour, size, thickness, gap, centre dot, outline and
+a position offset. A show/hide hotkey can be set under Keybinds.
+
+Clicks pass through it. It reads nothing from the game.
+
+- Linux: an X11 window, through XWayland on a Wayland desktop. A native Wayland
+  app in fullscreen may cover it.
+- Windows: a transparent always-on-top window. Not yet tried on Windows.
+- macOS: not supported.
+- Exclusive-fullscreen games can hide any overlay; use borderless or windowed.
+- Some games forbid crosshair overlays. Check their rules.
+
+---
+
 ## File layout after build
 
 ```
@@ -146,6 +220,12 @@ tasklight/
   sysmon.py
   presets.py
   hotkeys.py
+  mouse_accel.py
+  mouse_accel_input.py
+  crosshair.py
+  crosshair_overlay.py
+  macro_builder.py
+  macro_builder_ui.py
   tasklight.spec            ← Linux/Mac PyInstaller spec
   tasklight_windows.spec    ← Windows PyInstaller spec
   .github/workflows/build.yml  ← GitHub Actions CI/CD

@@ -158,6 +158,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          # tags like v1.2.0-beta stay out of "Latest release"
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             TaskLight-x86_64.AppImage
             dist/packages/*.deb
