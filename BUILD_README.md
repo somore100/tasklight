@@ -162,19 +162,32 @@ Limits:
 
 ## On-screen macro builder
 
-"✚ Build" minimises TaskLight and shows a small panel. "+ Click" and "+ Drag"
-add numbered markers; drag them onto your targets. Click a marker to set its
-mouse button, hold or drag time, and the wait after it.
+"✚ Build" minimises TaskLight and shows a floating toolbar at the edge of the
+screen: run, add click, add drag, remove, save, load, hide markers, settings, close.
+Drag the numbered markers onto your targets. Tap a marker to set the wait after
+it, its hold or drag time (ms, seconds or minutes), the mouse button, and
+which number it runs as. A drag can also move the pointer without holding the
+button. Circle and toolbar sizes are in the toolbar's settings.
 
 The markers are the current macro: Play, the hotkeys, speed, loops and the
 preset buttons all work on them. Saving a preset and opening it again brings
 the same markers back. Opening the builder on a recording shows its clicks and
-drags; editing one then drops key presses and pointer movement, and Cancel
-brings the recording back.
+drags; editing one then drops key presses and pointer movement, and "Undo changes
+and exit" in the toolbar's settings brings the recording back.
 
 While a macro runs, the markers let clicks through (or hide, if you tick the
-box) and the panel hides. The macro takes over your mouse, so stop it with the
-Stop hotkey.
+box). The toolbar stays as a Stop button (✕ stops too), and moves aside if the
+macro clicks where it was. A short note says how to stop: the Stop hotkey (F8 by
+default) is the sure way, because a running macro moves your mouse.
+The T button adds text written in advance, with an optional Enter: put a click
+before it so the right window has the focus. Plain words are typed; anything else
+is pasted, so any language and keyboard layout works (tick "terminal" for
+Ctrl+Shift+V). Pasting replaces the clipboard, and on Wayland needs wl-clipboard.
+Macro settings (the gear) has a circle style: target, crosshair (open cross on
+the exact spot, number beside it) or dot (just the number), in four sizes.
+F5 pauses and resumes a running macro (the toolbar shows a pause button too). A
+drag in progress finishes first, so the mouse button is never left held.
+Right-click the minus button to remove the first, last or all steps.
 
 - Linux: X11 windows, through XWayland on a Wayland desktop. A native Wayland
   app in fullscreen may cover them.
@@ -189,7 +202,7 @@ Stop hotkey.
 ## Crosshair overlay
 
 "Crosshair" in the app draws a crosshair in the middle of the primary monitor:
-cross, circle or dot, with colour, size, thickness, gap, centre dot, outline and
+cross, T, X, chevron, circle, square or dot, with sliders for the numbers, colour, size, thickness, gap, centre dot, outline and
 a position offset. A show/hide hotkey can be set under Keybinds.
 
 Clicks pass through it. It reads nothing from the game.

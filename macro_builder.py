@@ -5,8 +5,8 @@
 """
 macro_builder.py — macros made by placing markers instead of recording them.
 
-A step is a click (a spot, held for a moment) or a drag (from one spot to
-another). Steps turn into the same events the recorder produces, so playback,
+A step is a click (a spot, held for a moment), a drag (from one spot to
+another, with the button held or not) or some typed text. Steps turn into the same events the recorder produces, so playback,
 presets and hotkeys work unchanged, and those events turn back into steps.
 
 Positions are screen pixels. Pure Python: no window, no input devices.
@@ -14,7 +14,8 @@ Positions are screen pixels. Pure Python: no window, no input devices.
 import math
 from dataclasses import dataclass
 
-CLICK, DRAG = "click", "drag"
+CLICK, DRAG, TYPE = "click", "drag", "type"
+MAX_TEXT = 500
 BUTTONS = ("left", "right")
 MAX_STEPS = 200
 MAX_MS = 600_000
@@ -26,12 +27,23 @@ CURVE_PX = 20          # a held path this far off the straight line was curved
 
 # marker geometry, in pixels
 RADIUS = 20            # ring around a click, or where a drag starts
-END_RADIUS = 14        # ring where a drag ends
-RING = 6               # ring thickness
-BADGE = 10             # radius of the step number's bubble
+END_RADIUS = 20        # ring where a drag ends
+RING = 4               # ring thickness
+TICK = 7               # the four marks sticking out of a ring
+BADGE = 10             # radius of the disc with the step number, in the middle
 LINE = 4               # drag line thickness
 HEAD = 12              # arrow head length
 EDGE = 2               # dark rim around everything, so it shows on any picture
+SIZES = {"small": 0.75, "normal": 1.0, "large": 1.4}
+MARKER_SIZES = {"tiny": 0.55, **SIZES}
+# target: ring with ticks. crosshair: open cross on the exact spot, number beside
+# it. dot: just the number.
+STYLES = ("target", "crosshair", "dot")
+
+
+def sizes(scale=1.0):
+    """(radius, ring, tick, badge) of a marker at this scale."""
+    return tuple(round(v * scale) for v in (RADIUS, RING, TICK, BADGE))
 
 
 def clamp_ms(value, default=0):
@@ -55,6 +67,10 @@ class Step:
     hold_ms: int = 0                   # click only; 0 = a quick tap
     drag_ms: int = DEFAULT_DRAG_MS     # drag only
     wait_ms: int = DEFAULT_WAIT_MS     # pause after the step
+    hold: bool = True                  # drag only: False just moves the pointer
+    text: str = ""                     # type only
+    enter: bool = False                # type only: press Enter afterwards
+    terminal: bool = False             # type only: it goes into a terminal
 
 
 # ── steps → events ───────────────────────────────────────────────────────────
@@ -64,23 +80,37 @@ def compile_events(steps):
     events, t = [], 0          # t in whole milliseconds, so nothing drifts
     end = None
     for s in steps:
-        events.append(("click", s.x, s.y, s.button, True, t / 1000))
+        if s.kind == TYPE:                      # x, y only say where its marker is
+            events.append(("type", s.text + "\n" * s.enter, s.x, s.y, s.terminal, t / 1000))
+            t += s.wait_ms
+            end = (s.x, s.y)
+            continue
+        move = "move"
+        if s.kind == DRAG and not s.hold:       # no button: its own event kinds
+            move = "glide"
+            events.append(("glide_from", s.x, s.y, t / 1000))
+        else:
+            events.append(("click", s.x, s.y, s.button, True, t / 1000))
         if s.kind == DRAG:
             ticks = max(1, round(s.drag_ms / DRAG_TICK_MS))
             for i in range(1, ticks + 1):
                 f = i / ticks
-                events.append(("move", round(s.x + (s.x2 - s.x) * f),
+                events.append((move, round(s.x + (s.x2 - s.x) * f),
                                round(s.y + (s.y2 - s.y) * f), (t + s.drag_ms * f) / 1000))
             t += s.drag_ms
             end = (s.x2, s.y2)
         else:
             t += s.hold_ms
             end = (s.x, s.y)
-        events.append(("click", end[0], end[1], s.button, False, t / 1000))
+        if move == "move":
+            events.append(("click", end[0], end[1], s.button, False, t / 1000))
         t += s.wait_ms
     if end is not None:
-        # a last, motionless event: without it a loop would skip the final wait
-        events.append(("move", end[0], end[1], t / 1000))
+        # a last event that does nothing: without it a loop would skip the final wait
+        if steps[-1].kind == TYPE:
+            events.append(("type", "", end[0], end[1], False, t / 1000))
+        else:
+            events.append(("move", end[0], end[1], t / 1000))
     return events
 
 
@@ -106,6 +136,7 @@ def steps_from_events(events):
     held = None          # (button, x, y, time, path) while a button is down
     released = 0.0       # time of the last release
     pointer = None       # last known position
+    glide = None         # (step, start time) of a move without a button
 
     def finish(x, y, t):
         button, x0, y0, t0, path = held
@@ -117,12 +148,33 @@ def steps_from_events(events):
         else:
             steps.append(Step(CLICK, x0, y0, button=button, hold_ms=ms, wait_ms=0))
 
-    for event in events:
+    for n, event in enumerate(events):
         kind = event[0]
-        if kind in ("key", "key_down", "key_up"):
+        if kind == "type":
+            _, text, x, y, terminal, t = event
+            if not text and n == len(events) - 1:       # only marks the end
+                continue
+            if steps:
+                steps[-1].wait_ms = clamp_ms(round((t - released) * 1000))
+            steps.append(Step(TYPE, int(x), int(y), wait_ms=0, enter=text.endswith("\n"),
+                              terminal=bool(terminal),
+                              text=text.removesuffix("\n")[:MAX_TEXT]))
+            released = t
+        elif kind in ("key", "key_down", "key_up"):
             note("key presses")
         elif kind in ("rmove", "rclick"):
             note("game-style mouse movement")
+        elif kind == "glide_from":
+            x, y, t = int(event[1]), int(event[2]), event[3]
+            if steps:
+                steps[-1].wait_ms = clamp_ms(round((t - released) * 1000))
+            steps.append(Step(DRAG, x, y, x, y, drag_ms=0, wait_ms=0, hold=False))
+            glide, released, pointer = (steps[-1], t), t, (x, y)
+        elif kind == "glide" and glide:
+            step, since = glide
+            step.x2, step.y2 = pointer = int(event[1]), int(event[2])
+            step.drag_ms = clamp_ms(round((event[3] - since) * 1000))
+            released = event[3]
         elif kind == "move":
             here = (int(event[1]), int(event[2]))
             if held:
@@ -162,16 +214,98 @@ def steps_from_events(events):
 
 # ── marker geometry ──────────────────────────────────────────────────────────
 
+def move_step(steps, index, number):
+    """Make steps[index] run as `number` (from 1); the others close up around it.
+    Returns its new index."""
+    to = max(0, min(len(steps) - 1, number - 1))
+    steps.insert(to, steps.pop(index))
+    return to
+
+
+def free_spot(x, y, w, h, screen_w, screen_h, rects):
+    """Top-left for a w by h window: the spot nearest (x, y), beside it first, that
+    touches none of rects. With no such spot, beside the point."""
+    def clamp(left, top):
+        return max(0, min(screen_w - w, left)), max(0, min(screen_h - h - 60, top))
+
+    def free(spot):
+        left, top = spot
+        return not any(a < left + w and a + c > left and b < top + h and b + d > top
+                       for a, b, c, d in rects)
+
+    beside = clamp(x + 60 if x + 60 + w < screen_w else x - 60 - w, y - h // 2)
+    if free(beside):
+        return beside
+    spots = [clamp(left, top) for left in range(0, screen_w, 40)
+             for top in range(0, screen_h, 40)]
+    spots = [s for s in spots if free(s)]
+    return min(spots, key=lambda s: math.dist((s[0] + w / 2, s[1] + h / 2), (x, y)),
+               default=beside)
+
+
+def macro_points(events):
+    """Where on the screen a macro clicks or moves."""
+    return [(e[1], e[2]) for e in events if e[0] in ("click", "move", "glide_from", "glide")]
+
+
+def clear_spot(w, h, screen_w, screen_h, points, home, columns=()):
+    """Top-left for a w by h window that no point is under or near: home if it can
+    be, else the nearest spot in home's column, the screen edges or `columns`.
+    None if there is none."""
+    margin = 16
+
+    def free(spot):
+        left, top = spot
+        return not any(left - margin <= x <= left + w + margin
+                       and top - margin <= y <= top + h + margin for x, y in points)
+
+    if free(home):
+        return home
+    xs = {home[0], 8, screen_w - w - 8, *columns}
+    spots = [(x, y) for x in xs for y in range(8, max(9, screen_h - h - 7), 40)]
+    return min((s for s in spots if free(s)), key=lambda s: math.dist(s, home), default=None)
+
+
 def badge_centre(x, y):
-    return x + 17, y - 17
+    return x, y             # the number sits on the exact spot
 
 
-def drag_line(step):
+def tick_rects(x, y, radius, tick=TICK):
+    """(x, y, w, h) of the marks above, below, left and right of a ring."""
+    out, size = radius + tick, tick
+    return [(x - 2, y - out, 4, size), (x - 2, y + out - size, 4, size),
+            (x - out, y - 2, size, 4), (x + out - size, y - 2, size, 4)]
+
+
+def cross_rects(x, y, scale=1.0):
+    """The four arms of a crosshair marker, open in the middle."""
+    radius, ring, _, _ = sizes(scale)
+    width = max(2, ring)
+    gap, length, half = max(5, radius // 3), radius - max(5, radius // 3) + 1, width // 2
+    return [(x - radius, y - half, length, width), (x + gap, y - half, length, width),
+            (x - half, y - radius, width, length), (x - half, y + gap, width, length)]
+
+
+def centre_dot(scale=1.0):
+    return max(2, round(2.5 * scale))
+
+
+def number_at(x, y, scale=1.0, style="target"):
+    """(centre x, centre y, radius) of the disc holding the step number."""
+    radius, _, _, badge = sizes(scale)
+    if style != "crosshair":
+        return x, y, badge
+    out = round(radius * 0.8)
+    return x + out, y + out, max(6, round(badge * 0.8))
+
+
+def drag_line(step, scale=1.0, style="target"):
     """(start, end) of a drag's arrow, from ring edge to ring edge, or None
     when the two rings nearly touch."""
     dx, dy = step.x2 - step.x, step.y2 - step.y
     length = math.hypot(dx, dy)
-    a, b = RADIUS + RING // 2, END_RADIUS + RING // 2
+    radius, _, tick, badge = sizes(scale)
+    a = b = {"target": radius + tick, "crosshair": radius, "dot": badge + EDGE}[style]
     if length <= a + b + 4:
         return None
     ux, uy = dx / length, dy / length
@@ -233,34 +367,54 @@ def line_rects(a, b, width, slack=2):
     return [(y, x, h, w) for x, y, w, h in rects] if steep else rects
 
 
-def step_rects(step):
+def step_rects(step, scale=1.0, style="target"):
     """Everything a step's markers cover: the window is cut to this shape."""
-    def ring(x, y, r):
-        return disc_rects(x, y, r + RING // 2 + EDGE, r - RING // 2 - EDGE)
+    radius, ring, tick, badge = sizes(scale)
 
-    rects = ring(step.x, step.y, RADIUS)
-    rects.append((step.x - 2 - EDGE, step.y - 2 - EDGE, 4 + 2 * EDGE, 4 + 2 * EDGE))
-    rects += disc_rects(*badge_centre(step.x, step.y), BADGE + EDGE)
+    def marker(x, y):
+        bx, by, br = number_at(x, y, scale, style)
+        if style == "dot":
+            return disc_rects(bx, by, br + EDGE)
+        if style == "crosshair":
+            return ([(a - EDGE, b - EDGE, w + 2 * EDGE, h + 2 * EDGE)
+                     for a, b, w, h in cross_rects(x, y, scale)]
+                    + disc_rects(x, y, centre_dot(scale) + 1) + disc_rects(bx, by, br + EDGE))
+        rects = disc_rects(x, y, radius + ring // 2 + EDGE, radius - ring // 2 - EDGE)
+        rects += [(a - EDGE, b - EDGE, w + 2 * EDGE, h + 2 * EDGE)
+                  for a, b, w, h in tick_rects(x, y, radius, tick)]
+        return rects + disc_rects(x, y, badge + EDGE)
+
+    rects = marker(step.x, step.y)
     if step.kind == DRAG:
-        rects += ring(step.x2, step.y2, END_RADIUS)
-        rects.append((step.x2 - 2 - EDGE, step.y2 - 2 - EDGE, 4 + 2 * EDGE, 4 + 2 * EDGE))
-        line = drag_line(step)
+        rects += marker(step.x2, step.y2)
+        line = drag_line(step, scale, style)
         if line:
             for a, b in (line, (arrow_head(*line)[0], line[1]), (arrow_head(*line)[1], line[1])):
                 rects += line_rects(a, b, LINE + 2 * EDGE)
     return rects
 
 
-def hit(steps, x, y):
+def hit(steps, x, y, scale=1.0, style="target"):
     """(index, part) under the point, or None. part: "start", "end" or "line".
     Later steps are drawn on top, so they are picked first."""
+    radius, ring, _, badge = sizes(scale)
+    reach = badge + EDGE if style == "dot" else radius + ring
+
+    def on(px, py):
+        if math.dist((x, y), (px, py)) <= reach:
+            return True
+        if style == "crosshair":
+            bx, by, br = number_at(px, py, scale, style)
+            return math.dist((x, y), (bx, by)) <= br + EDGE
+        return False
+
     order = range(len(steps) - 1, -1, -1)
     for i in order:
         s = steps[i]
-        if s.kind == DRAG and math.dist((x, y), (s.x2, s.y2)) <= END_RADIUS + RING:
+        if s.kind == DRAG and on(s.x2, s.y2):
             return i, "end"
-        if (math.dist((x, y), (s.x, s.y)) <= RADIUS + RING
-                or math.dist((x, y), badge_centre(s.x, s.y)) <= BADGE + EDGE):
+        if on(s.x, s.y) or (style == "target"
+                            and math.dist((x, y), badge_centre(s.x, s.y)) <= badge + EDGE):
             return i, "start"
     for i in order:
         s = steps[i]

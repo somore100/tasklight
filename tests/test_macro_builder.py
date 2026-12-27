@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import macro_builder as mb
+import presets
 from macro_builder import CLICK, DRAG, Step, compile_events, steps_from_events
 
 
@@ -106,7 +107,7 @@ class Geometry(unittest.TestCase):
             a = math.radians(angle)
             for r in (mb.RADIUS - mb.RING // 2, mb.RADIUS, mb.RADIUS + mb.RING // 2):
                 self.assertIn((round(100 + r * math.cos(a)), round(100 + r * math.sin(a))), got)
-        self.assertIn((100, 100), got)                      # the centre dot
+        self.assertIn((100, 100), got)                      # the number's disc
         self.assertNotIn((100 - 9, 100 + 9), got)           # the hole
 
     def test_drags_add_a_line_and_an_end_ring(self):
@@ -128,6 +129,111 @@ class Geometry(unittest.TestCase):
                                   got, (end, i, off))
             self.assertLess(len(got), (length + width) * width * 2.2, end)
             self.assertLess(len(rects), length / 2 + width + 2, end)
+
+    def test_moving_a_step_keeps_the_others_in_order(self):
+        steps = list("abcd")
+        self.assertEqual((mb.move_step(steps, 3, 2), steps), (1, list("adbc")))
+        self.assertEqual((mb.move_step(steps, 1, 99), steps), (3, list("abcd")))
+
+    def test_sizes_scale_the_shape_and_what_can_be_tapped(self):
+        step = Step(CLICK, 100, 100)
+        for scale in mb.SIZES.values():
+            radius = mb.sizes(scale)[0]
+            self.assertIn((100 + radius, 100), self.cells(mb.step_rects(step, scale)))
+            self.assertEqual(mb.hit([step], 100 + radius, 100, scale), (0, "start"))
+        self.assertIsNone(mb.hit([step], 100, 100 + 28, mb.SIZES["small"]))
+
+    def test_every_style_covers_what_can_be_tapped_and_stays_small(self):
+        step = Step(CLICK, 100, 100)
+        for style in mb.STYLES:
+            for scale in mb.MARKER_SIZES.values():
+                got = self.cells(mb.step_rects(step, scale, style))
+                bx, by, _ = mb.number_at(100, 100, scale, style)
+                self.assertIn((bx, by), got, (style, scale))
+                self.assertIn((100, 100), got, (style, scale))
+                self.assertEqual(mb.hit([step], bx, by, scale, style), (0, "start"))
+        dot, target = (len(self.cells(mb.step_rects(step, 1.0, s))) for s in ("dot", "target"))
+        self.assertLess(dot, target / 2)
+
+    def test_a_move_without_holding_presses_nothing_and_comes_back(self):
+        steps = [Step(DRAG, 10, 10, 300, 40, drag_ms=200, wait_ms=100, hold=False),
+                 Step(DRAG, 300, 40, 50, 60, drag_ms=100, wait_ms=0, hold=False),
+                 Step(CLICK, 50, 60, wait_ms=250)]
+        events = mb.compile_events(steps)
+        self.assertEqual(sum(e[0] == "click" for e in events), 2)       # the click only
+        back, lost = mb.steps_from_events(events)
+        self.assertEqual((back, lost), (steps, []))
+        import presets
+        self.assertEqual(presets._list_to_events(presets._events_to_list(events)), events)
+
+    def test_a_clear_spot_avoids_where_the_macro_clicks(self):
+        self.assertEqual(mb.clear_spot(48, 400, 1280, 900, [(10, 10)], (1224, 100)), (1224, 100))
+        x, y = mb.clear_spot(48, 400, 1280, 900, [(1240, 300)], (1224, 100))
+        self.assertFalse(x - 16 <= 1240 <= x + 64 and y - 16 <= 300 <= y + 416)
+        everywhere = [(x, y) for x in range(0, 1280, 20) for y in range(0, 900, 20)]
+        self.assertIsNone(mb.clear_spot(48, 400, 1280, 900, everywhere, (1224, 100)))
+
+    def test_typed_text_survives_events_and_presets(self):
+        steps = [mb.Step(mb.CLICK, 10, 10), mb.Step(mb.TYPE, 50, 60, text="terminal", enter=True),
+                 mb.Step(mb.TYPE, 70, 60, text="", wait_ms=200),
+                 mb.Step(mb.TYPE, 90, 60, text="ls -a čšž", wait_ms=900,
+                         terminal=True)]
+        events = mb.compile_events(steps)
+        again, lost = mb.steps_from_events(events)
+        self.assertEqual((again[1:], lost), (steps[1:], []))
+        self.assertEqual(presets._list_to_events(presets._events_to_list(events)), events)
+        self.assertEqual(mb.macro_points(events), [(10, 10), (10, 10)])
+        with self.assertRaises(ValueError):
+            presets._list_to_events([["type", 5, 1, 1, False, 0.0]])
+
+    def test_plain_words_are_typed_and_the_rest_pasted(self):
+        try:
+            import injector
+        except ImportError:
+            self.skipTest("pyautogui is not installed here")
+        pressed, copied = [], []
+        with mock.patch.object(injector, "KB_BACKEND", "evdev"), \
+                mock.patch.object(injector, "_uinput_keyboard", True), \
+                mock.patch.object(injector, "set_clipboard", lambda t: copied.append(t) or True), \
+                mock.patch.object(injector, "key_down", lambda k: pressed.append("+" + k)), \
+                mock.patch.object(injector, "key_up", lambda k: pressed.append("-" + k)):
+            injector.type_text("aB\n", gap_s=0)
+            self.assertEqual((pressed, copied), (["+a", "-a", "+shift", "+b", "-b", "-shift",
+                                                  "+enter", "-enter"], []))
+            pressed.clear()
+            injector.type_text("ls -a čšž\n", True, gap_s=0)
+            self.assertEqual((pressed, copied), (["+ctrl", "+shift", "+v", "-v", "-shift", "-ctrl",
+                                                  "+enter", "-enter"], ["ls -a čšž"]))
+            pressed.clear()
+            injector.type_text("abc", stopped=lambda: True)
+            self.assertEqual(pressed, [])
+
+    def test_a_pause_holds_the_wait_and_stop_ends_it(self):
+        import threading
+        try:
+            import player, state
+        except ImportError:
+            self.skipTest("pyautogui is not installed here")
+        with mock.patch.object(state, "pause_flag", True), \
+                mock.patch.object(state, "stop_flag", False):
+            waiting = threading.Thread(target=player._sleep, args=(0.05, True))
+            waiting.start()
+            time.sleep(0.2)
+            self.assertTrue(waiting.is_alive())
+            state.pause_flag = False
+            waiting.join(1)
+            self.assertFalse(waiting.is_alive())
+            state.pause_flag = True
+            player._sleep(0.01)               # a button is held: no pausing
+            threading.Timer(0.1, setattr, (state, "stop_flag", True)).start()
+            player._sleep(0, True)            # returns once stopped
+
+    def test_a_popup_stays_clear_of_the_circles(self):
+        rects = mb.step_rects(Step(CLICK, 400, 300)) + mb.step_rects(Step(CLICK, 560, 300))
+        left, top = mb.free_spot(400, 300, 220, 260, 1280, 900, rects)
+        self.assertFalse(any(a < left + 220 and a + w > left and b < top + 260 and b + h > top
+                             for a, b, w, h in rects))
+        self.assertEqual(mb.free_spot(400, 300, 220, 260, 1280, 900, []), (460, 170))
 
     def test_hit_prefers_markers_and_later_steps(self):
         steps = [Step(CLICK, 100, 100), Step(DRAG, 300, 300, 600, 300), Step(CLICK, 110, 100)]
@@ -259,6 +365,125 @@ class Window(unittest.TestCase):
         self.b._time.set("250")
         self.assertEqual(self.macro[0][1][5], 0.25)
 
+    def test_a_tap_opens_the_editor_and_cancel_undoes_it(self):
+        self.b.add(CLICK)
+        step, before = self.b.steps[0], self.macro[0]
+        self.drag(step.x, step.y, step.x, step.y)           # a tap: no movement
+        self.assertEqual(self.b._popup_kind, "edit")
+        self.b._unit.set("seconds")
+        self.b._fill()
+        self.assertEqual((self.b._wait.get(), self.macro[0]), ("0.5", before))
+        self.b._wait.set("2")
+        self.assertEqual(self.b.steps[0].wait_ms, 2000)
+        self.b._cancel_edit()
+        self.assertEqual((self.b.steps[0].wait_ms, self.b._popup_kind), (500, None))
+
+    def test_removing_every_step_takes_the_markers_off_the_screen(self):
+        self.b.add(CLICK)
+        self.b.add(CLICK)
+        for left in (1, 0):
+            self.b.remove()
+            self.pump(0.1)
+            self.assertEqual((len(self.b.steps), self.b.overlay.top.state() == "withdrawn"),
+                             (left, not left))
+        self.b.add(CLICK)
+        self.pump(0.1)
+        self.assertNotEqual(self.b.overlay.top.state(), "withdrawn")
+
+    def test_a_wobbly_tap_still_opens_the_editor_and_hold_can_be_turned_off(self):
+        self.b.add(DRAG)
+        s = self.b.steps[0]
+        at = type("E", (), {"x": s.x, "y": s.y})
+        near = type("E", (), {"x": s.x + 5, "y": s.y + 3})
+        self.b._press(at)
+        self.b._motion(near)
+        self.b._release(near)
+        self.assertEqual((self.b._popup_kind, self.b.steps[0].x), ("edit", at.x))
+        self.b._hold.set(False)
+        self.b._edited()
+        self.assertEqual([e[0] for e in self.macro[0]][:2], ["glide_from", "glide"])
+        self.b._cancel_edit()
+        self.assertTrue(self.b.steps[0].hold)
+
+    def test_right_clicking_minus_can_remove_the_first_or_the_last(self):
+        for _ in range(3):
+            self.b.add(CLICK)
+        xs = [s.x for s in self.b.steps]
+        self.b.open_remove_menu()
+        self.b.menu_buttons["Remove first"].invoke()
+        self.assertEqual(([s.x for s in self.b.steps], self.b._menu), (xs[1:], None))
+        self.b.select(0)
+        self.b.open_remove_menu()
+        self.b.menu_buttons["Remove last"].invoke()
+        self.assertEqual([s.x for s in self.b.steps], xs[1:2])
+
+    def test_the_cross_stops_a_running_macro_instead_of_closing(self):
+        stopped = []
+        self.b._stop = lambda: stopped.append(1)
+        self.doing = "playing"
+        self.b._close_clicked()
+        self.assertEqual((stopped, self.b.is_open), ([1], True))
+        self.doing = None
+        self.b._close_clicked()
+        self.assertFalse(self.b.is_open)
+
+    def test_adding_text_asks_for_it_at_once(self):
+        self.b.add(mb.TYPE)
+        self.assertEqual(self.b._popup_kind, "edit")
+        self.b._text.set("terminal")
+        self.b._send_enter.set(True)
+        self.b._edited()
+        self.assertEqual(self.macro[0][0][:2], ("type", "terminal\n"))
+
+    def test_the_pause_button_shows_only_while_playing(self):
+        paused = []
+        self.b._pause, self.b._paused = (lambda: paused.append(1)), (lambda: bool(paused))
+        button = self.b.buttons["pause"]
+        self.assertEqual(button.winfo_manager(), "")
+        self.doing = "playing"
+        self.pump()
+        self.assertEqual((button.winfo_manager(), self.b._icons["pause"]), ("pack", "pause"))
+        self.b._pause()
+        self.pump()
+        self.assertEqual(self.b._icons["pause"], "run")
+        self.doing = None
+        self.pump()
+        self.assertEqual(button.winfo_manager(), "")
+
+    def test_loading_a_saved_macro_shows_its_steps(self):
+        other = mb.compile_events([Step(CLICK, 40, 50), Step(CLICK, 90, 50)])
+        self.b._saved = lambda: [("one", "key")]
+        self.b._load_saved = lambda key: setattr(self, "macro", (other, None))
+        self.b.open_load()
+        self.b._load_pick()
+        self.assertEqual([(s.x, s.y) for s in self.b.steps], [(40, 50), (90, 50)])
+        self.assertIsNone(self.b.popup)
+
+    def test_changing_the_run_number_and_cancelling_it(self):
+        for kind in (CLICK, DRAG, CLICK):
+            self.b.add(kind)
+        before = [s.x for s in self.b.steps], self.macro[0]
+        self.b.select(2)
+        self.b.edit()
+        self.b._order.set("1")
+        self.assertEqual([s.x for s in self.b.steps], [before[0][i] for i in (2, 0, 1)])
+        self.assertEqual(self.macro[0][0][1], before[0][2])
+        self.b._cancel_edit()
+        self.assertEqual(([s.x for s in self.b.steps], self.macro[0]), before)
+
+    def test_one_wait_for_every_step_and_hidden_markers_stay_hidden(self):
+        self.b.add(CLICK)
+        self.b.add(DRAG)
+        self.b.set_all_waits(200)
+        self.assertEqual([s.wait_ms for s in self.b.steps], [200, 200])
+        self.b._set_peek(True)
+        for doing in ("playing", None):
+            self.doing = doing
+            self.pump()
+        self.assertEqual(self.b.overlay.top.state(), "withdrawn")
+        self.b.add(CLICK)                                   # adding shows them again
+        self.assertNotEqual(self.b.overlay.top.state(), "withdrawn")
+
     def test_clicks_pass_through_while_playing(self):
         self.b.add(CLICK)
         x, y = self.b.steps[0].x + 20, self.b.steps[0].y
@@ -273,6 +498,7 @@ class Window(unittest.TestCase):
         self.assertTrue(self.takes_clicks_at(x, y))
 
     def test_markers_hide_when_asked_and_while_recording(self):
+        self.b.add(CLICK)
         for doing, hide in (("playing", True), ("recording", False)):
             self.hide.set(hide)
             self.doing = doing

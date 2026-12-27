@@ -5,6 +5,7 @@
 is_recording        = False
 is_playing          = False
 stop_flag           = False
+pause_flag          = False
 quit_flag           = False
 jitter_solo_active  = False
 clicker_solo_active = False

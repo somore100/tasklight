@@ -8,6 +8,7 @@ DEFAULTS = {
     "hk_record":        "f6",
     "hk_play":          "f7",
     "hk_stop":          "f8",
+    "hk_pause":         "f5",
     "hk_jitter_solo":   "f1",
     "hk_clicker_solo":  "f2",
     "hk_net_blocker":   "f3",
@@ -87,6 +88,9 @@ DEFAULTS = {
     # mouse injection backend (see injector.py)
     "record_mode":    "positions",  # "positions" (desktop) | "deltas" (games with a locked pointer)
     "frameless":      False,
+    "builder_marker_size": "normal",   # "tiny" | "small" | "normal" | "large"
+    "builder_bar_size":    "normal",
+    "builder_marker_style": "target",  # "target" | "crosshair" | "dot"
     "design":         "list",   # "list" (all sections) | "tabs" (one at a time)
     "mouse_mode":     "auto",   # "auto" | "absolute" | "relative" | "pyautogui"
     "screen_w":       0,        # 0 = autodetect (absolute mode)

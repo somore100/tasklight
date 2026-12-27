@@ -43,6 +43,7 @@ def _is_hotkey(key_name):
     hks = [
         settings.get("hk_record"), settings.get("hk_play"),
         settings.get("hk_stop"),   settings.get("hk_quit"),
+        settings.get("hk_pause"),
         settings.get("hk_jitter_solo"), settings.get("hk_clicker_solo"),
         settings.get("hk_net_blocker"), settings.get("hk_dup_solo"),
     ]

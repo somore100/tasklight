@@ -11,7 +11,7 @@ Coordinates are pixels relative to the screen centre; a rectangle is
 import math, re
 from dataclasses import dataclass
 
-STYLES = ("cross", "circle", "dot")
+STYLES = ("cross", "t", "x", "chevron", "circle", "square", "dot")
 OUTLINE_COLOR = "#000000"
 
 # name: (setting key, default, lowest, highest)
@@ -61,7 +61,7 @@ def shapes(cfg):
     t = cfg.thickness
     c0, c1 = -(t // 2), -(t // 2) + t       # the lines cross in [c0, c1)
     fill = []
-    if cfg.style == "cross":
+    if cfg.style in ("cross", "t"):
         reach = cfg.gap + cfg.size
         fill = [(c0, c0 - reach, t, cfg.size),       # top
                 (c0, c1 + cfg.gap, t, cfg.size),     # bottom
@@ -69,8 +69,23 @@ def shapes(cfg):
                 (c1 + cfg.gap, c0, cfg.size, t)]     # right
         if cfg.gap == 0:
             fill.append((c0, c0, t, t))              # no hole in a plain plus
+        if cfg.style == "t":
+            del fill[0]                      # no top arm
     elif cfg.style == "circle":
         fill = _ring((c0 + c1) / 2, cfg.size, t)
+    elif cfg.style == "square":
+        r, side = cfg.size, 2 * cfg.size + t
+        fill = [(c0 - r, c0 - r, side, t), (c0 - r, c0 + r, side, t),
+                (c0 - r, c0 - r + t, t, side - 2 * t), (c0 + r, c0 - r + t, t, side - 2 * t)]
+        fill = [rect for rect in fill if rect[2] > 0 and rect[3] > 0]
+    elif cfg.style in ("x", "chevron"):
+        steps = range(cfg.gap, cfg.gap + cfg.size)
+        if cfg.style == "x":
+            corners = ((-1, -1), (1, -1), (-1, 1), (1, 1))
+        else:                       # ^ under the centre: the tip marks the aim
+            corners = ((-1, 1), (1, 1))
+        fill = list(dict.fromkeys((c0 + sx * i, c0 + sy * i, t, t)
+                                  for sx, sy in corners for i in steps))
     dot = cfg.dot
     if cfg.style == "dot" and not dot:
         dot = t + 2

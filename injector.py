@@ -15,7 +15,7 @@ Keyboard: evdev/uinput if available (game raw input), pyautogui fallback
 The uinput mouse backends need write access to /dev/uinput. Wayland gives
 no way to read the cursor position, so they track it internally.
 """
-import time, platform, os
+import time, platform, os, shutil, subprocess
 import pyautogui
 import settings
 import logging
@@ -385,6 +385,79 @@ def key_press(name, hold_s=0.05):
     key_down(name)
     if hold_s > 0: time.sleep(hold_s)
     key_up(name)
+
+
+# US-layout keys for characters that are not a letter or digit: (plain, with Shift)
+_PUNCT = {"minus": "-_", "equal": "=+", "leftbrace": "[{", "rightbrace": "]}",
+          "backslash": "\\|", "semicolon": ";:", "apostrophe": "'\"", "grave": "`~",
+          "comma": ",<", "dot": ".>", "slash": "/?"}
+_CHAR_KEYS = {" ": ("space", False), "\n": ("enter", False), "\t": ("tab", False),
+              **{c: (c, False) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+              **{c.upper(): (c, True) for c in "abcdefghijklmnopqrstuvwxyz"},
+              **{c: (str(n), True) for n, c in enumerate(")!@#$%^&*(")},
+              **{c: (key, bool(i)) for key, pair in _PUNCT.items() for i, c in enumerate(pair)}}
+
+# letters and digits that sit on the same key in the Latin layouts people use
+# (y and z swap, and punctuation moves), so they can be typed without the clipboard
+_SAFE = set("abcdefghijklmnopqrstuvwxABCDEFGHIJKLMNOPQRSTUVWX0123456789 ")
+
+def set_clipboard(text):
+    """True if the text is now on the clipboard."""
+    try:
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            env = dict(os.environ)          # a packaged build changes the library path
+            if "LD_LIBRARY_PATH_ORIG" in env: env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+            # wl-copy stays behind to serve the text: give it no pipe to hold open
+            subprocess.run(["wl-copy"], input=text.encode("utf-8"), env=env, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        else:
+            import pyperclip
+            pyperclip.copy(text)
+        return True
+    except Exception as ex:
+        _warn_once("clipboard", ex)
+        return False
+
+def type_text(text, terminal=False, stopped=lambda: False, gap_s=0.02):
+    """Enter pretyped text in the focused window; a final newline presses Enter.
+    Plain words are typed as keys. Anything else is pasted, so every language and
+    keyboard layout comes out right; terminals paste with Ctrl+Shift+V."""
+    body, enter = text.removesuffix("\n"), text.endswith("\n")
+    if stopped():
+        return
+    if set(body) <= _SAFE or not set_clipboard(body):
+        _type_keys(body, stopped, gap_s)
+    else:
+        time.sleep(0.15)                    # let the clipboard reach the other app
+        keys = ["ctrl", "shift", "v"] if terminal else ["ctrl", "v"]
+        for key in keys: key_down(key)
+        time.sleep(gap_s)
+        for key in reversed(keys): key_up(key)
+        time.sleep(0.1)                     # pasted before Enter, or the next copy
+    if enter and not stopped():
+        key_press("enter", hold_s=gap_s)
+
+def _type_keys(text, stopped, gap_s):
+    """One key at a time. The fallback without a clipboard too: with evdev the
+    keys are a US keyboard's, and characters it doesn't have are skipped."""
+    skipped = 0
+    for char in text:
+        if stopped():
+            break
+        if KB_BACKEND == "evdev" and _uinput_keyboard:
+            if char not in _CHAR_KEYS:
+                skipped += 1
+                continue
+            key, shift = _CHAR_KEYS[char]
+            if shift: key_down("shift")
+            key_press(key, hold_s=gap_s)
+            if shift: key_up("shift")
+        else:
+            try: pyautogui.write(char)
+            except Exception as ex: _warn_once("type", ex)
+        time.sleep(gap_s)
+    if skipped:
+        log.warning("%d character(s) could not be typed", skipped)
 
 
 # ── release all held keys ─────────────────────────────────────────────────────

@@ -51,6 +51,7 @@ step "Shell syntax"    shell_syntax
 step "Logic tests"     "$PY" tests/test_logic.py
 step "Acceleration tests" "$PY" tests/test_accel.py
 step "Crosshair tests" "$PY" tests/test_crosshair.py
+step "Duplicator tests" "$PY" tests/test_duplicator.py
 step "Macro builder tests" "$PY" tests/test_macro_builder.py
 step "precise_aim"     "$PY" -m unittest precise_aim.test_precise_aim
 step "Ownership headers" "$PY" tools/provenance.py --check

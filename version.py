@@ -3,7 +3,7 @@
 # Copyright (c) 2026 somore100 · SPDX-License-Identifier: LicenseRef-TaskLight-1.0
 
 APP_NAME = "TaskLight"
-APP_VERSION = "1.2.0-beta"
+APP_VERSION = "1.3.0-beta"
 
 # Packaged builds record when they were made (written by the .spec files), so
 # two builds of the same version can be told apart.

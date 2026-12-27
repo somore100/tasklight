@@ -20,7 +20,9 @@ def _events_to_list(events):
 
 # event kind -> expected length (incl. trailing timestamp)
 _EVENT_LEN = {"move": 4, "click": 6, "key": 3, "key_down": 3, "key_up": 3,
-              "rmove": 4, "rclick": 4}   # r* = raw relative (game) events
+              "glide_from": 4, "glide": 4,      # moves made in the macro builder
+              "rmove": 4, "rclick": 4,
+              "type": 6}                        # text entered by the macro builder   # r* = raw relative (game) events
 
 def _list_to_events(lst):
     """Validate and restore events. Raises ValueError on malformed data so a
@@ -41,8 +43,13 @@ def _list_to_events(lst):
             raise ValueError(f"event {n}: bad delta")
         if kind == "rclick":
             e[2] = bool(e[2])
-        if kind == "move" and not all(isinstance(v, (int, float)) for v in e[1:3]):
+        if kind in ("move", "glide_from", "glide") and not all(isinstance(v, (int, float)) for v in e[1:3]):
             raise ValueError(f"event {n}: bad coordinates")
+        if kind == "type" and not (isinstance(e[1], str) and len(e[1]) <= 1000
+                                   and all(isinstance(v, (int, float)) for v in e[2:4])):
+            raise ValueError(f"event {n}: bad text")
+        if kind == "type":
+            e[4] = bool(e[4])
         if kind == "click":
             if not all(isinstance(v, (int, float)) for v in e[1:3]):
                 raise ValueError(f"event {n}: bad coordinates")

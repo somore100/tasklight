@@ -27,8 +27,19 @@ class Geometry(unittest.TestCase):
                     self.assertTrue(got, cfg)
                     mirror = lambda v: 2 * -(t // 2) + t - 1 - v
                     self.assertEqual(got, {(mirror(x), y) for x, y in got}, cfg)
+                    if style in ("t", "chevron"):   # deliberately no top half
+                        continue
                     self.assertEqual(got, {(x, mirror(y)) for x, y in got}, cfg)
                     self.assertEqual(got, {(y, x) for x, y in got}, cfg)
+
+    def test_new_styles(self):
+        t = cells(shapes(CrosshairConfig(style="t", gap=2, size=4))[1])
+        self.assertTrue(all(y >= -1 for x, y in t))
+        for style in ("x", "chevron", "square"):
+            got = cells(shapes(CrosshairConfig(style=style, gap=3, size=8))[1])
+            self.assertNotIn((0, 0), got, style)
+        chevron = cells(shapes(CrosshairConfig(style="chevron", gap=0, size=5))[1])
+        self.assertTrue(all(y >= -1 for x, y in chevron))
 
     def test_gap_keeps_the_middle_clear_and_zero_gap_is_a_solid_plus(self):
         self.assertNotIn((0, 0), cells(shapes(CrosshairConfig(gap=3))[1]))

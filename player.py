@@ -9,14 +9,21 @@ from duplicator import dup_state
 log = logging.getLogger("tasklight.player")
 MIN_HOLD = 0.03   # shortest press a game reliably notices (seconds)
 
-def _sleep(secs):
-    """Interruptible sleep — wakes every 20ms to check stop_flag."""
-    if secs <= 0: return
-    end = time.perf_counter() + secs
-    while time.perf_counter() < end:
+def _sleep(secs, pausable=False):
+    """Interruptible sleep — wakes every 20ms to check stop_flag. A pausable one
+    doesn't count the time spent paused, and doesn't end while paused."""
+    left = secs
+    while left > 0 or (pausable and state.pause_flag):
         if state.stop_flag or state.quit_flag: return
-        chunk = min(0.02, end - time.perf_counter())
-        if chunk > 0: time.sleep(chunk)
+        since = time.perf_counter()
+        time.sleep(min(0.02, left) if left > 0 else 0.02)
+        if not (pausable and state.pause_flag):
+            left -= time.perf_counter() - since
+
+def _halted():
+    """For long actions: waits here while paused, then says whether to give up."""
+    _sleep(0, pausable=True)
+    return state.stop_flag or state.quit_flag
 
 def _return_to_start():
     """Move mouse back to recording start position."""
@@ -34,6 +41,7 @@ def play(speed=1.0, loop=1):
         try: injector.release_all()
         except Exception: pass
         state.is_playing = False
+        state.pause_flag = False
 
 
 def _play(speed=1.0, loop=1):
@@ -89,14 +97,14 @@ def _play(speed=1.0, loop=1):
 
             delay = (event[-1] - base_time) / speed
             base_time = event[-1]
-            if delay > 0:
-                _sleep(delay)
+            # never pause with a button held down: the mouse would be stuck
+            _sleep(delay, pausable=not held)
 
             if state.stop_flag or state.quit_flag: break
 
             kind = event[0]
             try:
-                if kind == "move":
+                if kind in ("move", "glide_from", "glide"):
                     _, x, y, _ = event
                     if do_jitter: x, y = humanizer.addon_jitter(x, y)
                     if do_smooth: injector.move_smooth(x, y, int(settings.get("smooth_steps") or 8))
@@ -152,6 +160,9 @@ def _play(speed=1.0, loop=1):
                 elif kind == "key":
                     _, key, _ = event
                     injector.key_press(key, hold_s=0.05)
+
+                elif kind == "type":
+                    injector.type_text(event[1], event[4], _halted)
 
                 elif kind == "key_down":
                     _, key, _ = event

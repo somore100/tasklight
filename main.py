@@ -148,17 +148,29 @@ def open_builder():
     if reason:
         messagebox.showerror("TaskLight",f"The on-screen builder is unavailable:\n{reason}")
 
+def _say_how_to_stop():
+    key=(settings.get("hk_stop") or "").upper()
+    pause=(settings.get("hk_pause") or "").upper()
+    button="■ on the toolbar" if _builder and _builder.is_open else "■ Stop in TaskLight"
+    text=f"Playing: press {key} to stop, or click {button}" if key else f"Playing: click {button} to stop"
+    if pause: text+=f"  ·  {pause} pauses"
+    try: macro_builder_ui.show_banner(root,text,state.events)
+    except Exception as ex: applog.log.warning("stop note not shown: %s",ex)
+
 def start_playback(from_button=False):
     global _play_thread
     if state.is_recording: _finish_recording(from_button,"hk_play")
     if not state.events: set_status("idle","nothing recorded"); return
     if _play_thread and _play_thread.is_alive():
-        if not state.stop_flag: return          # already playing
+        if not state.stop_flag:                 # already playing: Play resumes a pause
+            if state.pause_flag: toggle_pause()
+            return
         _play_thread.join(0.5)                  # stop requested: let it wind down
         if _play_thread.is_alive(): return
-    state.stop_flag=False                       # a previous Stop must not block this run
+    state.stop_flag=state.pause_flag=False      # a previous Stop must not block this run
     _push_settings(); set_status("playing")
     delay=_builder.before_play() if _builder else 0   # its markers must not catch the clicks
+    _say_how_to_stop()
     def _run():
         try:
             if delay: time.sleep(delay)
@@ -170,9 +182,23 @@ def start_playback(from_button=False):
     _play_thread=threading.Thread(target=_run,daemon=True)
     _play_thread.start()
 
+def toggle_pause():
+    if _activity()!="playing" or state.stop_flag: return
+    state.pause_flag=not state.pause_flag
+    key=(settings.get("hk_pause") or "").upper()
+    on=f"press {key}" if key else "press Play"
+    if not state.pause_flag:
+        set_status("playing"); text="Playing"
+    else:
+        text=f"Paused: {on} to go on"
+        set_status("playing",text)
+    try: macro_builder_ui.show_banner(root,text,state.events,ms=2500)
+    except Exception as ex: applog.log.warning("pause note not shown: %s",ex)
+
 def stop_all(from_button=False):
     if state.is_recording: _finish_recording(from_button,"hk_stop")
     state.stop_flag    = True
+    state.pause_flag   = False
     state.is_recording = False
     state.is_playing   = False
     # release held keys after a short delay
@@ -241,7 +267,7 @@ def _on_press(key):
 
     acts={
         "hk_quit":emergency_quit,"hk_record":toggle_record,
-        "hk_play":start_playback,"hk_stop":stop_all,
+        "hk_play":start_playback,"hk_stop":stop_all,"hk_pause":toggle_pause,
         "hk_jitter_solo":lambda:(_jitter_hk()),
         "hk_clicker_solo":lambda:(_clicker_hk()),
         "hk_net_blocker":lambda:(_blocker_hk()),
@@ -256,7 +282,7 @@ def _on_press(key):
 def _on_release(key): _mods.discard(_kn(key))
 def _jitter_hk():  humanizer.toggle_jitter_solo();  _refresh_mini()
 def _clicker_hk(): humanizer.toggle_clicker_solo(); _refresh_mini()
-def _dup_hk():     duplicator.toggle_solo();         _refresh_mini()
+def _dup_hk():     _toggle_dup_solo()
 def toggle_ghost_mode():
     state.ghost_mode_active = not state.ghost_mode_active
     settings.set("ghost_mode", state.ghost_mode_active)
@@ -572,8 +598,12 @@ _sb=ttk.Scrollbar(full_outer,orient="vertical",command=_canvas.yview)
 _canvas.configure(yscrollcommand=_sb.set)
 _sb.pack(side="right",fill="y"); _canvas.pack(side="left",fill="both",expand=True)
 _inner=Wf(_canvas); _cwin=_canvas.create_window((0,0),window=_inner,anchor="nw")
-def _on_fc(e): _canvas.configure(scrollregion=_canvas.bbox("all"))
-def _on_cc(e): _canvas.itemconfig(_cwin,width=e.width)
+def _fit_scroll():
+    # never smaller than the window: Tk would let you scroll into empty space
+    height=max(_inner.winfo_reqheight(),_canvas.winfo_height())
+    _canvas.configure(scrollregion=(0,0,_canvas.winfo_width(),height))
+def _on_fc(e): _fit_scroll()
+def _on_cc(e): _canvas.itemconfig(_cwin,width=e.width); _fit_scroll()
 _inner.bind("<Configure>",_on_fc); _canvas.bind("<Configure>",_on_cc)
 def _scroll(e):
     if e.num==4 or e.delta>0:   _canvas.yview_scroll(-1,"units")
@@ -610,10 +640,23 @@ builder_hide_var.trace_add("write",
 def _builder_set(events,start_pos):
     state.events=events; state.start_pos=start_pos
     set_status("idle",f"({len(events)} events)")
+def _builder_save(name,events):
+    presets.save_inapp(name,events)
+    set_status("saved",f"'{name}' in-app"); _refresh_load_list()
+def _builder_saved():
+    _refresh_load_list()
+    return [(f"{name}  [in-app]" if fmt=="inapp" else f"{name}  [{fmt}]",(name,path,fmt))
+            for name,path,fmt in _load_items]
+def _builder_load(key):
+    name,path,fmt=key
+    evts=presets.load_inapp(name) if fmt=="inapp" else presets.load_file(path)
+    _builder_set(evts,None); state.current_preset_name=name; preset_name_var.set(name)
 _builder=macro_builder_ui.Builder(root,T,lambda:(state.events,state.start_pos),_builder_set,
     _activity,run=lambda:start_playback(from_button=True),
     stop_key=lambda:settings.get("hk_stop"),speed_var=speed_var,loop_var=loop_var,
-    infinite_var=infinite_var,hide_var=builder_hide_var)
+    infinite_var=infinite_var,hide_var=builder_hide_var,
+    stop=lambda:stop_all(from_button=True),pause=toggle_pause,paused=lambda:state.pause_flag,save=_builder_save,prefs=settings,
+    saved=_builder_saved,load=_builder_load)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  HUMAN MODE
@@ -819,18 +862,28 @@ def _accel_toggle():
 
 Wc(ab,"Speed up the pointer when you move fast",accel_on_var,cmd=_accel_toggle,sz=10).pack(fill="x")
 accel_status=Wl(ab,"",sz=8,ck="fg3",wraplength=270,justify="left"); accel_status.pack(fill="x",pady=(0,4))
-for _label,_key in [("Base sensitivity","accel_sensitivity"),("Strength","accel_strength"),
-                    ("Max multiplier","accel_max"),("Speed threshold","accel_threshold"),
-                    ("Smoothing (ms)","accel_smoothing")]:
-    _row=Wf(ab); _row.pack(fill="x",pady=1)
+for _label,_key,_hint in [
+        ("Pointer speed","accel_sensitivity","How far it moves when you move slowly. 1 = unchanged."),
+        ("Fast-move boost","accel_max","The most a fast flick is multiplied by. 2 = twice as far."),
+        ("Boost starts at","accel_threshold","Mouse speed where the boost begins. Higher = only quicker moves."),
+        ("How quickly","accel_strength","How soon the full boost is reached. Higher = sooner."),
+        ("Smoothing (ms)","accel_smoothing","Evens out jumpy boosting. Higher = steadier but slower to react.")]:
+    _row=Wf(ab); _row.pack(fill="x",pady=(3,0))
     Wl(_row,_label,width=16).pack(side="left")
     _accel_vars[_key]=tk.StringVar(value=settings.get(_key))
     We(_row,_accel_vars[_key],7).pack(side="left")
     _accel_vars[_key].trace_add("write",_accel_apply)
-_row=Wf(ab); _row.pack(fill="x",pady=1)
-Wl(_row,"Curve",width=16).pack(side="left")
-for _label,_val in [("Smooth","smooth"),("Linear","linear"),("Power","power")]:
+    Wl(ab,_hint,sz=7,ck="fg3",wraplength=270,justify="left").pack(fill="x")
+_row=Wf(ab); _row.pack(fill="x",pady=(5,0))
+Wl(_row,"Boost feel",width=16).pack(side="left")
+for _label,_val in [("Gentle","smooth"),("Steady","linear"),("Late","power")]:
     Wrb(_row,_label,accel_curve_var,_val,cmd=_accel_apply,bk="bg").pack(side="left",padx=(0,4))
+_CURVE_HINTS={"smooth":"Gentle: eases in and out, no sudden change. Good for most people.",
+              "linear":"Steady: the boost grows evenly with your speed.",
+              "power":"Late: little boost at medium speed, most of it on fast flicks."}
+_curve_hint=Wl(ab,"",sz=7,ck="fg3",wraplength=270,justify="left"); _curve_hint.pack(fill="x",pady=(0,3))
+def _show_curve_hint(*_): _curve_hint.config(text=_CURVE_HINTS.get(accel_curve_var.get(),""))
+accel_curve_var.trace_add("write",_show_curve_hint); _show_curve_hint()
 
 def _accel_reset():
     for key,var in _accel_vars.items(): var.set(settings.DEFAULTS[key])
@@ -838,7 +891,7 @@ def _accel_reset():
 Wb(ab,"Reset defaults",_accel_reset,pady=3).pack(anchor="w",pady=(2,2))
 Wl(ab,"Affects your real mouse everywhere, not macro playback. Linux only; touchpads are not changed. "
       "Your desktop's own acceleration is added on top: set its mouse acceleration off (flat) "
-      "for this curve alone. Speed is in mouse counts per second. Online games' anti-cheat "
+      "for this curve alone. Online games' anti-cheat "
       "may treat a virtual mouse as cheating.",
    sz=8,ck="fg3",wraplength=270,justify="left").pack(fill="x",pady=(2,2))
 _accel_apply()
@@ -890,10 +943,13 @@ xh_preview=tk.Canvas(xb,width=140,height=90,bg="#303030",highlightthickness=0)
 xh_preview.pack(anchor="w")
 Wl(xb,"Preview, twice the real size",sz=8,ck="fg3").pack(fill="x",pady=(0,4))
 
-_row=Wf(xb); _row.pack(fill="x",pady=1)
-Wl(_row,"Style",width=16).pack(side="left")
-for _label,_val in [("Cross","cross"),("Circle","circle"),("Dot","dot")]:
-    Wrb(_row,_label,xh_style_var,_val,cmd=_xh_apply,bk="bg").pack(side="left",padx=(0,4))
+for _title,_styles in [("Style",[("Cross","cross"),("T","t"),("X","x")]),
+                       ("",[("Chevron","chevron"),("Circle","circle")]),
+                       ("",[("Square","square"),("Dot","dot")])]:
+    _row=Wf(xb); _row.pack(fill="x",pady=1)
+    Wl(_row,_title,width=16).pack(side="left")
+    for _label,_val in _styles:
+        Wrb(_row,_label,xh_style_var,_val,cmd=_xh_apply,bk="bg").pack(side="left",padx=(0,4))
 
 _row=Wf(xb); _row.pack(fill="x",pady=1)
 Wl(_row,"Colour",width=16).pack(side="left")
@@ -904,14 +960,33 @@ def _xh_pick():
     color=colorchooser.askcolor(color=_xh_config().color,title="Crosshair colour")[1]
     if color: _xh_vars["crosshair_color"].set(color)
 
+def _xh_slider(row,var,lo,hi):
+    """Slider beside a number box. The box may hold more than the slider's
+    range, so the slider only writes when it is moved."""
+    def shown():
+        try: return max(lo,min(hi,int(float(var.get()))))
+        except (ValueError,OverflowError): return None
+    def moved(value):
+        value=int(round(float(value)))
+        if value!=shown(): var.set(str(value))
+    scale=ttk.Scale(row,from_=lo,to=hi,orient="horizontal",length=90,command=moved)
+    def follow(*_):
+        if shown() is not None and int(round(scale.get()))!=shown(): scale.set(shown())
+    var.trace_add("write",follow); follow()
+    scale.pack(side="left",padx=(6,0))
+
+_XH_RANGES={"crosshair_size":(1,60),"crosshair_thickness":(1,12),"crosshair_gap":(0,30),
+            "crosshair_dot":(0,20),"crosshair_outline":(0,5),
+            "crosshair_offset_x":(-300,300),"crosshair_offset_y":(-300,300)}
 for _label,_key in [("Colour code","crosshair_color"),("Size","crosshair_size"),
                     ("Thickness","crosshair_thickness"),("Centre gap","crosshair_gap"),
                     ("Centre dot","crosshair_dot"),("Outline","crosshair_outline"),
                     ("Move right (px)","crosshair_offset_x"),("Move down (px)","crosshair_offset_y")]:
     _row=Wf(xb); _row.pack(fill="x",pady=1)
-    Wl(_row,_label,width=16).pack(side="left")
+    Wl(_row,_label,width=14).pack(side="left")
     _xh_vars[_key]=tk.StringVar(value=settings.get(_key))
-    We(_row,_xh_vars[_key],8).pack(side="left")
+    We(_row,_xh_vars[_key],8 if _key=="crosshair_color" else 5).pack(side="left")
+    if _key in _XH_RANGES: _xh_slider(_row,_xh_vars[_key],*_XH_RANGES[_key])
     if _key=="crosshair_color":
         Wb(_row,"Pick…",_xh_pick,pady=1,sz=8).pack(side="left",padx=(4,0))
     _xh_vars[_key].trace_add("write",_xh_apply)
@@ -1080,8 +1155,23 @@ dms=Wf(df); dms.config(bg=T("bg2")); _reg(dms,"bg","bg2"); dms.pack(fill="x",pad
 Wc(dms,"Addon (playback)",dup_addon_var,bk="bg2").pack(side="left")
 hk_dup=(settings.get("hk_dup_solo") or "f4").upper()
 dup_sv=tk.BooleanVar(value=_ds.solo_active)
-def _dt(): duplicator.toggle_solo(); _refresh_mini()
-Wc(dms,f"Solo [{hk_dup}]",dup_sv,cmd=_dt,bk="bg2").pack(side="left",padx=(8,0))
+def _toggle_dup_solo():
+    # asking for solo mode switches the duplicator on
+    if not _ds.solo_active: dup_enabled_var.set(True)
+    duplicator.toggle_solo()
+    dup_sv.set(_ds.solo_active); _refresh_mini()
+Wc(dms,f"Solo [{hk_dup}]",dup_sv,cmd=_toggle_dup_solo,bk="bg2").pack(side="left",padx=(8,0))
+
+def _dup_apply(*_):
+    for key,var in (("dup_enabled",dup_enabled_var),("dup_addon",dup_addon_var),
+                    ("dup_count",dup_count_var),("dup_gap_ms",dup_gap_var),
+                    ("dup_mode",dup_mode_var),("dup_use_jitter",dup_jitter_var)):
+        value=var.get()
+        if value!="": settings.set(key,value)
+    if not dup_enabled_var.get() and _ds.solo_active:
+        duplicator.stop_solo(); dup_sv.set(False); _refresh_mini()
+for _v in (dup_enabled_var,dup_addon_var,dup_count_var,dup_gap_var,dup_mode_var,dup_jitter_var):
+    _v.trace_add("write",_dup_apply)
 
 # settings rows
 def _dr(pairs):
@@ -1800,7 +1890,7 @@ if hotkeys.BACKEND_WARNING:
     _backend_warn_lbl.pack(fill="x",pady=(0,4))
 
 _KB_DEFS=[
-    ("hk_quit","Quit  ⚠"),("hk_record","Record"),("hk_play","Play"),("hk_stop","Stop"),
+    ("hk_quit","Quit  ⚠"),("hk_record","Record"),("hk_play","Play"),("hk_stop","Stop"),("hk_pause","Pause / resume"),
     ("hk_jitter_solo","Jitter solo"),("hk_clicker_solo","Clicker solo"),
     ("hk_net_blocker","Packet blocker"),
     ("hk_dup_solo","Click duplicator solo"),
